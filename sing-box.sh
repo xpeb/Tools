@@ -29,7 +29,6 @@ CFG=$DIR/config.json
 META=$DIR/meta.json          # 生成分享链接所需的附加信息 (REALITY 公钥、证书域名)
 CERTS=$DIR/certs
 ACME_HOME=$DIR/.acme
-LOG=$DIR/sing-box.log        # 日志文件 (仅 OpenRC；systemd 使用 journald)
 MARK=$DIR/.created           # 记录由本脚本创建的用户/组，卸载时据此精确删除
 
 PM=; INIT=; ARCH=; IPV=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
@@ -43,7 +42,7 @@ else
 fi
 
 cls()  { printf '\033[H\033[2J'; }
-mkhr() { local i; HRS=; for ((i=0; i<$1; i++)); do HRS+=╌; done; }
+mkhr() { local i; HRS=; for ((i=0; i<$1; i+=2)); do HRS+=－; done; }
 hr()   { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
 # 结果输出同时写入 BUF；下一次清屏后在顶栏下显示一次并清空，避免信息堆积
 say()  { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
@@ -225,7 +224,6 @@ fix_perms() {
     [ -f "$f" ] && { chown root:"$USR" "$f"; chmod 640 "$f"; }
   done
   [ -d "$ACME_HOME" ] && chmod 700 "$ACME_HOME"
-  if [ "$INIT" = openrc ]; then : >>"$LOG"; chown "$USR":"$USR" "$LOG"; chmod 640 "$LOG"; fi
   set_cap
   return 0
 }
@@ -280,8 +278,6 @@ command_args="run -c $CFG"
 command_user="$USR:$USR"
 command_background=true
 pidfile="/run/sing-box.pid"
-output_log="$LOG"
-error_log="$LOG"
 rc_ulimit="-n 1048576"
 
 depend() {
@@ -303,10 +299,39 @@ is_up() {
   else rc-service $SVC status 2>/dev/null | grep -q started; fi
 }
 
+# 最近日志：服务启动失败时用于诊断
+#   systemd  读取 journald
+#   OpenRC   不落盘日志；以服务用户前台试运行 3 秒，捕获启动阶段的输出
 logs() {
-  local n=${1:-40}
-  if [ "$INIT" = systemd ]; then journalctl -u $SVC -n "$n" --no-pager 2>/dev/null | pipe_say
-  else tail -n "$n" "$LOG" 2>/dev/null | pipe_say; fi
+  local n=${1:-20}
+  if [ "$INIT" = systemd ]; then
+    journalctl -u "$SVC" -n "$n" --no-pager 2>/dev/null | pipe_say
+  else
+    su -s /bin/sh "$USR" -c "exec timeout 3 $BIN run -c $CFG" 2>&1 | tail -n "$n" | pipe_say
+  fi
+}
+
+# 实时日志 (Ctrl-C 结束并返回菜单)
+#   systemd  journalctl -f，服务不受影响
+#   OpenRC   没有日志文件：暂停服务，前台运行内核直接输出，结束后自动恢复服务
+logs_live() {
+  if [ "$INIT" = systemd ]; then
+    dim "实时日志，按 Ctrl-C 返回"
+    trap ':' INT
+    journalctl -u "$SVC" -n 20 -f --no-pager
+    trap 'echo; exit 0' INT
+    return 0
+  fi
+  dim "Alpine 不保存日志文件：实时日志期间服务会暂停，结束后自动恢复"
+  yn "继续?" y || return 0
+  svc stop >/dev/null 2>&1
+  dim "实时日志，按 Ctrl-C 结束并恢复服务"
+  trap ':' INT
+  su -s /bin/sh "$USR" -c "exec $BIN run -c $CFG"
+  trap 'echo; exit 0' INT
+  pkill -u "$USR" >/dev/null 2>&1     # 清理可能残留的前台进程，释放端口
+  echo
+  reload
 }
 
 reload() {
@@ -320,7 +345,7 @@ reload() {
   fi
   svc restart >/dev/null 2>&1
   sleep 1
-  if is_up; then ok "服务运行中"; else err "服务启动失败，最近日志:"; logs 12; return 1; fi
+  if is_up; then ok "服务运行中"; else err "服务启动失败，启动输出:"; logs 12; return 1; fi
 }
 
 # ── 安装 / 配置 ──
@@ -936,6 +961,7 @@ menu_cert() {
       1) pick_cert new && ok "证书就绪: $CERT_DOMAIN" ;;
       2) ask d "域名 ${D}(留空返回)${N}" ""
          [ -n "$d" ] || continue
+         valid_name "$d" || { err "域名格式无效"; continue; }
          if [ ! -f "$CERTS/$d.crt" ]; then err "证书不存在"; continue; fi
          used=$(jq -r --arg c "$CERTS/$d.crt" '[.inbounds[].tls.certificate_path?]|index($c)//empty' "$CFG")
          if [ -n "$used" ]; then err "该证书正被入站使用"; continue; fi
@@ -957,14 +983,14 @@ menu_svc() {
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "查看日志"
+    item 4 "实时日志"
     item 0 "返回上级"
     ask c "选择" 0
     case $c in
       1) svc start >/dev/null 2>&1; sleep 1; if is_up; then ok "已启动"; else err "启动失败"; logs 12; fi ;;
       2) svc stop >/dev/null 2>&1; ok "已停止" ;;
       3) reload ;;
-      4) logs 40 ;;
+      4) logs_live ;;
       0|q|Q) return ;;
       *) err "无效选项" ;;
     esac
@@ -1080,7 +1106,7 @@ main() {
     ensure_user
     cfg_init
     refresh_ver
-    # 已有二进制无法运行 (如旧版误装了 glibc 包到 Alpine) → 自动重装
+    # 已有二进制无法运行 (如架构或 libc 不匹配) → 自动重装
     if [ -z "$XVER" ]; then
       dim "检测到内核无法运行，正在重新安装…"
       core_install || exit 1
