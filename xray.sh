@@ -166,7 +166,8 @@ deps() {
   fi || { err "依赖安装失败: $pk"; exit 1; }
 }
 
-has_ipv6()  { [ -s /proc/net/if_inet6 ]; }
+# 注意: /proc 文件 stat 大小恒为 0, [ -s ... ] 永远为假, 必须按内容判断
+has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
 # 公网 IPv4 / IPv6 → IP4 / IP6 (IPV = 首选)
@@ -735,7 +736,7 @@ add_vless() {
       choose t "认证方式" "X25519" "ML-KEM-768" || return
       gen_enc "$t" || { err "vlessenc 生成失败"; return; }
       dec=$DEC
-      ask_port port tcp "$(rand_port)" || return
+      ask_port port tcp 443 || return
       ;;
   esac
 
@@ -777,13 +778,13 @@ add_vless() {
 
 add_ss() {
   local t method n port pw tag ib
-  choose t "加密方式" "aes-128-gcm" "aes-256-gcm" "chacha20-poly1305" || return
+  choose t "加密方式" "2022-blake3-aes-128-gcm" "2022-blake3-aes-256-gcm" "2022-blake3-chacha20-poly1305" || return
   case $t in
     1) method=2022-blake3-aes-128-gcm; n=16 ;;
     2) method=2022-blake3-aes-256-gcm; n=32 ;;
     3) method=2022-blake3-chacha20-poly1305; n=32 ;;
   esac
-  ask_port port both "$(rand_port)" || return
+  ask_port port both 8388 || return
   pw=$(openssl rand -base64 "$n")
   tag="ss-$port"
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg m "$method" --arg p "$pw" --argjson sn "$SNIFF" '
@@ -795,7 +796,7 @@ add_ss() {
 add_hy2() {
   local port auth tag ib m
   pick_cert || return
-  ask_port port udp 443 || return
+  ask_port port udp 8443 || return
   auth=$(openssl rand -hex 16)
   tag="hy2-$port"
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg a "$auth" \
