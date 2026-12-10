@@ -98,7 +98,9 @@ choose() {
   while :; do
     ask __c "选择" 0
     [[ $__c == [qQ] ]] && return 1
-    if ! [[ $__c =~ ^[0-9]+$ ]] || [ "$__c" -gt "$#" ]; then bad "无效选项"; continue; fi
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选项"; continue; fi
+    __c=$((10#$__c))                       # 避免 08 之类被当作八进制
+    if [ "$__c" -gt "$#" ]; then bad "无效选项"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
@@ -189,7 +191,8 @@ refresh_ver() { XVER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $2}'); }
 # ── 用户 / 权限 ──
 # 创建专用系统用户 (无登录 shell、无家目录)，并写入标记文件，卸载时据此删除
 ensure_user() {
-  local made_user=0 made_group=0
+  local made_user=0 made_group=0 parent=${DIR%/*}
+  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下 mkdir -p 会建成 700，xray 用户将无法访问
   mkdir -p "$DIR"
   id "$USR" >/dev/null 2>&1 && return 0
   if [ "$PM" = apt ]; then
@@ -200,7 +203,7 @@ ensure_user() {
     adduser -S -D -H -h /nonexistent -G "$USR" -s /sbin/nologin "$USR" && made_user=1
   fi
   if [ $made_user = 0 ]; then err "创建用户 $USR 失败"; exit 1; fi
-  [ $made_user = 1 ] && echo user >>"$MARK"
+  echo user >>"$MARK"
   [ $made_group = 1 ] && echo group >>"$MARK"
   return 0
 }
@@ -226,7 +229,6 @@ fix_perms() {
   done
   [ -d "$ACME_HOME" ] && chmod 700 "$ACME_HOME"
   set_cap
-  return 0
 }
 
 # Alpine (OpenRC) 用 setcap 授予绑定 1024 以下端口的能力 (systemd 由 AmbientCapabilities 处理)
@@ -238,7 +240,6 @@ set_cap() {
   getcap "$BIN" 2>/dev/null | grep -q cap_net_bind_service && return 0
   setcap cap_net_bind_service=+ep "$BIN" 2>/dev/null \
     || warn "setcap 失败 (文件系统不支持 xattr?)，xray 用户无法监听 1024 以下端口"
-  return 0
 }
 
 # ── 服务 ──
@@ -345,7 +346,7 @@ reload() {
     return 0
   fi
   svc restart >/dev/null 2>&1
-  sleep 1
+  sleep 2
   if is_up; then ok "服务运行中"; else err "服务启动失败，启动输出:"; logs 12; return 1; fi
 }
 
@@ -357,23 +358,32 @@ latest_tag() {
   echo "$t"
 }
 
+# 下载、校验、解压并试运行:  xray_fetch 标签 临时目录
+xray_fetch() {
+  local url=https://github.com/XTLS/Xray-core/releases/download/$1/Xray-linux-$ARCH.zip want got
+  curl -fsSL -m300 -o "$2/x.zip" "$url" || { err "下载失败"; return 1; }
+  want=$(curl -fsSL -m15 "$url.dgst" 2>/dev/null | awk -F= 'tolower($1) ~ /sha2-256|sha256/ {gsub(/[ \r]/,"",$2); print $2; exit}')
+  got=$(sha256sum "$2/x.zip" | awk '{print $1}')
+  [ -n "$want" ] || { err "无法获取 SHA256 校验值，已中止安装"; return 1; }
+  [ "$want" = "$got" ] || { err "SHA256 校验失败"; return 1; }
+  unzip -q -o "$2/x.zip" -d "$2/x" || { err "解压失败"; return 1; }
+  chmod +x "$2/x/xray"
+  "$2/x/xray" version >/dev/null 2>&1 || { err "二进制无法在本系统运行"; return 1; }
+}
+
 # 安装内核:  xray_install [版本标签]  (缺省为最新稳定版)
 xray_install() {
-  local tag=${1:-} url tmp want got f
+  local tag=${1:-} tmp rc=0
   [ -n "$tag" ] || tag=$(latest_tag) || { err "获取最新版本失败，请检查网络"; return 1; }
   dim "正在下载 Xray $tag …"
   tmp=$(mktemp -d)
-  url=https://github.com/XTLS/Xray-core/releases/download/$tag/Xray-linux-$ARCH.zip
-  curl -fsSL -m300 -o "$tmp/x.zip" "$url" || { err "下载失败"; rm -rf "$tmp"; return 1; }
-  want=$(curl -fsSL -m15 "$url.dgst" 2>/dev/null | awk -F= 'tolower($1) ~ /sha2-256|sha256/ {gsub(/[ \r]/,"",$2); print $2; exit}')
-  got=$(sha256sum "$tmp/x.zip" | awk '{print $1}')
-  if [ -n "$want" ] && [ "$want" != "$got" ]; then err "SHA256 校验失败"; rm -rf "$tmp"; return 1; fi
-  unzip -q -o "$tmp/x.zip" -d "$tmp/x" || { err "解压失败"; rm -rf "$tmp"; return 1; }
-  chmod +x "$tmp/x/xray"
-  "$tmp/x/xray" version >/dev/null 2>&1 || { err "二进制无法在本系统运行"; rm -rf "$tmp"; return 1; }
-  mkdir -p "$DIR" "$CERTS"
-  install -m 755 "$tmp/x/xray" "$BIN.new" && mv -f "$BIN.new" "$BIN" || { err "安装失败"; rm -rf "$tmp"; return 1; }
+  if xray_fetch "$tag" "$tmp"; then
+    install -m 755 "$tmp/x/xray" "$BIN.new" && mv -f "$BIN.new" "$BIN" || { err "安装失败"; rc=1; }
+  else
+    rc=1
+  fi
   rm -rf "$tmp"
+  [ $rc = 0 ] || return 1
   fix_perms; refresh_ver
   ok "Xray v$XVER 已安装"
 }
@@ -456,7 +466,9 @@ ask_port() {
   while :; do
     ask p "监听端口 ${D}(${kl}，0 返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
-    if ! [[ $p =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then bad "端口无效，范围 1-65535"; continue; fi
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]]; then bad "端口无效，范围 1-65535"; continue; fi
+    p=$((10#$p))                           # 08080 → 8080，避免被当作八进制 / 非法 JSON 数字
+    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then bad "端口无效，范围 1-65535"; continue; fi
     port_busy "$p" "$2" && continue
     printf -v "$1" '%s' "$p"; return 0
   done
@@ -466,8 +478,8 @@ ask_port() {
 gen_reality() {
   local o
   o=$("$BIN" x25519 2>&1) || return 1
-  RPRIV=$(awk -F': *' '/^PrivateKey/{print $2; exit}' <<<"$o" | tr -d '[:space:]')
-  RPUB=$(awk -F': *' '/^Password/{print $2; exit}' <<<"$o" | tr -d '[:space:]')
+  RPRIV=$(awk -F': *' '/^(PrivateKey|Private key)/{print $2; exit}' <<<"$o" | tr -d '[:space:]')
+  RPUB=$(awk -F': *' '/^(Password|PublicKey|Public key)/{print $2; exit}' <<<"$o" | tr -d '[:space:]')
   [ -n "$RPRIV" ] && [ -n "$RPUB" ]
 }
 
@@ -487,6 +499,7 @@ valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
 cert_self() {
   local d=$1 san
   valid_name "$d" || { err "域名格式无效"; return 1; }
+  if [ -f "$CERTS/$d.crt" ] && ! yn "certs/$d.crt 已存在，覆盖会使旧证书指纹 / 分享链接失效，继续?" n; then return 1; fi
   if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then san="IP:$d"; else san="DNS:$d"; fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
     -keyout "$CERTS/$d.key" -out "$CERTS/$d.crt" -subj "/CN=$d" \
@@ -502,6 +515,8 @@ cert_import() {
   ask c "证书文件 (fullchain)" ""; ask k "私钥文件" ""
   [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在，请检查路径"; return 1; }
   openssl x509 -in "$c" -noout 2>/dev/null || { err "证书格式无效"; return 1; }
+  [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k" -pubout 2>/dev/null)" ] \
+    || { err "证书与私钥不匹配 (或私钥已加密 / 格式无效)"; return 1; }
   install -m 644 "$c" "$CERTS/$d.crt" && install -m 600 "$k" "$CERTS/$d.key" || return 1
   CERT_DOMAIN=$d
   fix_perms
@@ -512,12 +527,15 @@ cert_acme() {
   local d=$1 e=$2 a=$ACME_HOME/acme.sh t out
   valid_name "$d" || { err "域名格式无效"; return 1; }
   warn "需要域名已解析到本机，且 80 端口空闲"
+  port_used 80 tcp && { err "TCP 80 已被占用，无法使用 standalone 验证"; return 1; }
   dim "正在安装依赖 (socat / cron)…"
   if [ "$PM" = apt ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat cron >/dev/null 2>&1
+    { DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat cron; } >/dev/null 2>&1 \
+      || warn "依赖安装失败，申请可能不成功"
     systemctl enable --now cron >/dev/null 2>&1
   else
-    apk add --no-cache socat >/dev/null 2>&1
+    apk add --no-cache socat >/dev/null 2>&1 || warn "依赖安装失败，申请可能不成功"
     rc-update add crond default >/dev/null 2>&1; rc-service crond start >/dev/null 2>&1
   fi
   if [ ! -x "$a" ]; then
@@ -548,10 +566,9 @@ cert_acme() {
 pick_cert() {
   local f c d e list=() opts=()
   CERT_DOMAIN=
-  mkdir -p "$CERTS"
   if [ "${1:-}" != new ]; then
     for f in "$CERTS"/*.crt; do [ -f "$f" ] && { d=${f##*/}; list+=("${d%.crt}"); }; done
-    for c in "${list[@]}"; do opts+=("$c"); done
+    opts=("${list[@]}")
   fi
   opts+=("自签证书" "导入证书" "申请证书")
   choose c "证书选择" "${opts[@]}" || return 1
@@ -566,7 +583,6 @@ pick_cert() {
          cert_acme "$d" "$e" || return 1; CERT_DOMAIN=$d ;;
     esac
   fi
-  fix_perms
   return 0
 }
 
@@ -906,7 +922,8 @@ pick_tag() {   # → PICKED
   PICKED=
   list_inbounds || return 1
   ask c "序号" ""
-  [[ $c =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] || return 1
+  [[ $c =~ ^[0-9]{1,6}$ ]] || return 1
+  c=$((10#$c)); [ "$c" -ge 1 ] || return 1
   PICKED=$(jq -r --argjson i "$((c-1))" '.inbounds[$i].tag//empty' "$CFG")
   [ -n "$PICKED" ]
 }
@@ -975,7 +992,8 @@ menu_svc() {
     item 0 "返回上级"
     ask c "选择" 0
     case $c in
-      1) svc start >/dev/null 2>&1; sleep 1; if is_up; then ok "已启动"; else err "启动失败"; logs 12; fi ;;
+      1) if [ "$(jq '.inbounds|length' "$CFG" 2>/dev/null)" = 0 ]; then warn "暂无入站，请先新增入站"
+         else svc start >/dev/null 2>&1; sleep 2; if is_up; then ok "已启动"; else err "启动失败"; logs 12; fi; fi ;;
       2) svc stop >/dev/null 2>&1; ok "已停止" ;;
       3) reload ;;
       4) logs_live ;;
@@ -1098,4 +1116,4 @@ main() {
   menu_main
 }
 
-[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"
+[ "${BASH_SOURCE[0]:-$0}" = "$0" ] && main "$@"
