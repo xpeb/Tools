@@ -21,6 +21,7 @@ fi
 
 umask 077
 shopt -s lastpipe 2>/dev/null
+export DEBIAN_FRONTEND=noninteractive
 USR=xray
 SVC=xray
 DIR=/usr/local/etc/xray
@@ -29,6 +30,7 @@ CFG=$DIR/config.json
 META=$DIR/meta.json          # 生成分享链接所需的附加信息 (REALITY 公钥、Encryption、证书域名)
 CERTS=$DIR/certs
 ACME_HOME=$DIR/.acme
+ACME_VER=3.1.8               # acme.sh 固定版本 (下载失败时回退 master)
 MARK=$DIR/.created           # 记录由本脚本创建的用户/组，卸载时据此精确删除
 
 PM=; INIT=; ARCH=; IPV=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
@@ -43,7 +45,7 @@ else
 fi
 
 cls()  { printf '\033[H\033[2J'; }
-mkhr() { local i; HRS=; for ((i=0; i<$1; i+=2)); do HRS+=－; done; }
+mkhr() { local i; HRS=; for ((i=0; i<$1; i++)); do HRS+=─; done; }
 hr()   { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
 # 结果输出同时写入 BUF；下一次清屏后在顶栏下显示一次并清空，避免信息堆积
 say()  { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
@@ -56,6 +58,7 @@ kv()   { say "$D$1$N $2"; }
 row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 同 kv，但不进入结果区
 bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 输入校验提示，不进入结果区
 pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
+on_int() { echo; exit 0; }
 dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示/菜单文字，不进入结果区
 # 等同 encodeURIComponent (按字节编码，纯 bash，无需 jq)
 urlenc() {
@@ -150,20 +153,22 @@ detect() {
   esac
 }
 
+# 安装软件包:  pkg 包名...
+pkg() {
+  if [ "$PM" = apt ]; then apt-get update -qq && apt-get install -y -qq "$@"
+  else apk add --no-cache "$@"; fi >/dev/null 2>&1
+}
+
 deps() {
-  local c need=0 pk
-  for c in curl jq unzip openssl; do command -v "$c" >/dev/null 2>&1 || need=1; done
-  if [ "$INIT" = openrc ] && ! command -v setcap >/dev/null 2>&1; then need=1; fi
+  local c need=0 pk=(curl jq unzip openssl ca-certificates iproute2)
+  for c in curl jq unzip openssl ip; do command -v "$c" >/dev/null 2>&1 || need=1; done
+  if [ "$INIT" = openrc ]; then
+    pk+=(libcap-utils)
+    command -v setcap >/dev/null 2>&1 || need=1
+  fi
   [ $need = 0 ] && return 0
   dim "正在安装依赖…"
-  if [ "$PM" = apt ]; then
-    pk="curl jq unzip openssl ca-certificates"
-    { DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pk; } >/dev/null 2>&1
-  else
-    pk="curl jq unzip openssl ca-certificates libcap-utils"
-    apk add --no-cache $pk >/dev/null 2>&1
-  fi || { err "依赖安装失败: $pk"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
 }
 
 # 注意: /proc 文件 stat 大小恒为 0, [ -s ... ] 永远为假, 必须按内容判断
@@ -171,19 +176,19 @@ has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
 # 公网 IPv4 / IPv6 → IP4 / IP6 (IPV = 首选)
+# 探测公网 IP:  pub_ip 4|6 正则 URL...
+pub_ip() {
+  local f=$1 re=$2 u ip; shift 2
+  for u; do
+    ip=$(curl -"$f"fsS -m4 "$u" 2>/dev/null | tr -d '[:space:]')
+    [[ $ip =~ $re ]] && { echo "$ip"; return 0; }
+  done
+  return 1
+}
 get_ip() {
   [ -n "$IPDONE" ] && return 0
-  local u ip
-  for u in https://api.ipify.org https://ifconfig.me https://icanhazip.com; do
-    ip=$(curl -4fsS -m4 "$u" 2>/dev/null | tr -d '[:space:]')
-    if [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then IP4=$ip; break; fi
-  done
-  if has_v6_global; then
-    for u in https://api6.ipify.org https://ifconfig.me https://icanhazip.com; do
-      ip=$(curl -6fsS -m4 "$u" 2>/dev/null | tr -d '[:space:]')
-      if [[ $ip == *:* && $ip =~ ^[0-9a-fA-F:]+$ ]]; then IP6=$ip; break; fi
-    done
-  fi
+  IP4=$(pub_ip 4 '^[0-9]+(\.[0-9]+){3}$' https://api.ipify.org https://ifconfig.me https://icanhazip.com)
+  has_v6_global && IP6=$(pub_ip 6 '^[0-9a-fA-F:]*:[0-9a-fA-F:]*$' https://api6.ipify.org https://ifconfig.me https://icanhazip.com)
   IPV=${IP4:-${IP6:-YOUR_IP}}; IPDONE=1
 }
 
@@ -222,11 +227,10 @@ fix_perms() {
     [ "$(stat -c %U:%G "$BIN")" = root:root ] || chown root:root "$BIN"
     chmod 755 "$BIN"
   fi
-  for f in "$CERTS"/*.crt; do
-    [ -f "$f" ] && { chown root:"$USR" "$f"; chmod 644 "$f"; }
-  done
-  for f in "$CERTS"/*.key; do
-    [ -f "$f" ] && { chown root:"$USR" "$f"; chmod 640 "$f"; }
+  for f in "$CERTS"/*.crt "$CERTS"/*.key; do
+    [ -f "$f" ] || continue
+    chown root:"$USR" "$f"
+    case $f in *.key) chmod 640 "$f" ;; *) chmod 644 "$f" ;; esac
   done
   [ -d "$ACME_HOME" ] && chmod 700 "$ACME_HOME"
   set_cap
@@ -322,7 +326,7 @@ logs_live() {
     dim "实时日志，按 Ctrl-C 返回"
     trap ':' INT
     journalctl -u "$SVC" -n 20 -f --no-pager
-    trap 'echo; exit 0' INT
+    trap on_int INT
     return 0
   fi
   dim "Alpine 不保存日志文件：实时日志期间服务会暂停，结束后自动恢复"
@@ -331,22 +335,23 @@ logs_live() {
   dim "实时日志，按 Ctrl-C 结束并恢复服务"
   trap ':' INT
   su -s /bin/sh "$USR" -c "exec $BIN run -c $CFG"
-  trap 'echo; exit 0' INT
+  trap on_int INT
   pkill -u "$USR" >/dev/null 2>&1     # 清理可能残留的前台进程，释放端口
   echo
   reload
 }
 
+# 按配置启停服务:  reload [start|restart]  (无入站时一律停止)
 reload() {
   local n
   n=$(jq '.inbounds|length' "$CFG" 2>/dev/null)
   [[ $n =~ ^[0-9]+$ ]] || { err "读取配置失败"; return 1; }
   if [ "$n" -eq 0 ]; then
     svc stop >/dev/null 2>&1
-    inf "已无入站，服务已停止"
+    inf "暂无入站，服务已停止"
     return 0
   fi
-  svc restart >/dev/null 2>&1
+  svc "${1:-restart}" >/dev/null 2>&1
   sleep 2
   if is_up; then ok "服务运行中"; else err "服务启动失败，启动输出:"; logs 12; return 1; fi
 }
@@ -364,8 +369,8 @@ xray_fetch() {
   local url=https://github.com/XTLS/Xray-core/releases/download/$1/Xray-linux-$ARCH.zip want got
   curl -fsSL -m300 -o "$2/x.zip" "$url" || { err "下载失败"; return 1; }
   want=$(curl -fsSL -m15 "$url.dgst" 2>/dev/null | awk -F= 'tolower($1) ~ /sha2-256|sha256/ {gsub(/[ \r]/,"",$2); print $2; exit}')
-  got=$(sha256sum "$2/x.zip" | awk '{print $1}')
   [ -n "$want" ] || { err "无法获取 SHA256 校验值，已中止安装"; return 1; }
+  got=$(sha256sum "$2/x.zip" | awk '{print $1}')
   [ "$want" = "$got" ] || { err "SHA256 校验失败"; return 1; }
   unzip -q -o "$2/x.zip" -d "$2/x" || { err "解压失败"; return 1; }
   chmod +x "$2/x/xray"
@@ -374,44 +379,36 @@ xray_fetch() {
 
 # 安装内核:  xray_install [版本标签]  (缺省为最新稳定版)
 xray_install() {
-  local tag=${1:-} tmp rc=0
+  local tag=${1:-} tmp rc=1
   [ -n "$tag" ] || tag=$(latest_tag) || { err "获取最新版本失败，请检查网络"; return 1; }
   dim "正在下载 Xray $tag …"
   tmp=$(mktemp -d)
   if xray_fetch "$tag" "$tmp"; then
-    install -m 755 "$tmp/x/xray" "$BIN.new" && mv -f "$BIN.new" "$BIN" || { err "安装失败"; rc=1; }
-  else
-    rc=1
+    if install -m 755 "$tmp/x/xray" "$BIN.new" && mv -f "$BIN.new" "$BIN"; then rc=0; else err "安装失败"; fi
   fi
-  rm -rf "$tmp"
+  rm -rf "$tmp" "$BIN.new"
   [ $rc = 0 ] || return 1
   fix_perms; refresh_ver
   ok "Xray v$XVER 已安装"
 }
 
+# freedom 出站 sockopt (按官方文档): 优先 = UseIP + happyEyeballs；仅 = ForceIPv4 / ForceIPv6
+#   egress_json v4first|v6first|v4only|v6only
+egress_json() {
+  case $1 in
+    v4only) echo '{"domainStrategy":"ForceIPv4"}' ;;
+    v6only) echo '{"domainStrategy":"ForceIPv6"}' ;;
+    *) jq -nc --argjson p "$([ "$1" = v6first ] && echo true || echo false)" \
+         '{domainStrategy:"UseIP",happyEyeballs:{tryDelayMs:250,prioritizeIPv6:$p,interleave:1,maxConcurrentTry:4}}' ;;
+  esac
+}
+
 cfg_init() {
   mkdir -p "$DIR" "$CERTS"
-  if [ ! -f "$CFG" ]; then
-    cat >"$CFG" <<'EOF'
-{
-  "log": { "loglevel": "warning" },
-  "inbounds": [],
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom",
-      "streamSettings": {
-        "sockopt": {
-          "domainStrategy": "UseIP",
-          "happyEyeballs": { "tryDelayMs": 250, "prioritizeIPv6": false, "interleave": 1, "maxConcurrentTry": 4 }
-        }
-      }
-    },
-    { "tag": "block", "protocol": "blackhole" }
-  ]
-}
-EOF
-  fi
+  [ -f "$CFG" ] || jq -n --argjson s "$(egress_json v4first)" '
+    {log:{loglevel:"warning"}, inbounds:[],
+     outbounds:[{tag:"direct",protocol:"freedom",streamSettings:{sockopt:$s}},
+                {tag:"block",protocol:"blackhole"}]}' >"$CFG"
   [ -f "$META" ] || echo '{}' >"$META"
   fix_perms
 }
@@ -420,7 +417,8 @@ EOF
 cfg_commit() {
   local t=$DIR/new.json out
   printf '%s\n' "$1" | jq . >"$t" 2>/dev/null || { err "JSON 无效"; rm -f "$t"; return 1; }
-  if ! out=$("$BIN" run -test -c "$t" 2>&1); then
+  # 无入站的配置部分内核版本会拒绝，仅做 JSON 校验
+  if [ "$(jq '.inbounds|length' "$t")" != 0 ] && ! out=$("$BIN" run -test -c "$t" 2>&1); then
     err "配置校验失败"
     printf '%s\n' "$out" | tail -n 8 | pipe_say
     rm -f "$t"; return 1
@@ -428,8 +426,9 @@ cfg_commit() {
   mv -f "$t" "$CFG"; fix_perms
 }
 
-meta_set() { jq --arg t "$1" --argjson m "$2" '.[$t]=$m' "$META" >"$META.tmp" && mv -f "$META.tmp" "$META"; }
-meta_del() { jq --arg t "$1" 'del(.[$t])' "$META" >"$META.tmp" && mv -f "$META.tmp" "$META"; }
+meta_edit() { jq "$@" "$META" >"$META.tmp" && mv -f "$META.tmp" "$META"; }
+meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
+meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
 
 # ── 端口 ──
 # 端口是否已被系统占用 (读取 /proc/net，无需 ss):  port_used 端口 tcp|udp
@@ -463,7 +462,7 @@ rand_port() { echo $(( RANDOM % 50000 + 10000 )); }
 ask_port() {
   local p d=$3 kl
   case $2 in tcp) kl=TCP ;; udp) kl=UDP ;; *) kl="TCP+UDP" ;; esac
-  port_busy "$d" "$2" q && d=$(rand_port)
+  while port_busy "$d" "$2" q; do d=$(rand_port); done
   while :; do
     ask p "监听端口 ${D}(${kl}，0 返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
@@ -525,23 +524,23 @@ cert_import() {
 }
 
 cert_acme() {
-  local d=$1 e=$2 a=$ACME_HOME/acme.sh t out
+  local d=$1 e=$2 a=$ACME_HOME/acme.sh t u out
   valid_name "$d" || { err "域名格式无效"; return 1; }
   warn "需要域名已解析到本机，且 80 端口空闲"
   port_used 80 tcp && { err "TCP 80 已被占用，无法使用 standalone 验证"; return 1; }
   dim "正在安装依赖 (socat / cron)…"
   if [ "$PM" = apt ]; then
-    { DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat cron; } >/dev/null 2>&1 \
-      || warn "依赖安装失败，申请可能不成功"
+    pkg socat cron || warn "依赖安装失败，申请可能不成功"
     systemctl enable --now cron >/dev/null 2>&1
   else
-    apk add --no-cache socat >/dev/null 2>&1 || warn "依赖安装失败，申请可能不成功"
+    pkg socat || warn "依赖安装失败，申请可能不成功"
     rc-update add crond default >/dev/null 2>&1; rc-service crond start >/dev/null 2>&1
   fi
   if [ ! -x "$a" ]; then
     t=$(mktemp -d)
-    curl -fsSL -m60 https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh -o "$t/acme.sh" \
+    u=https://raw.githubusercontent.com/acmesh-official/acme.sh
+    curl -fsSL -m60 "$u/$ACME_VER/acme.sh" -o "$t/acme.sh" 2>/dev/null \
+      || curl -fsSL -m60 "$u/master/acme.sh" -o "$t/acme.sh" \
       || { err "下载 acme.sh 失败"; rm -rf "$t"; return 1; }
     mkdir -p "$ACME_HOME"
     (cd "$t" && sh ./acme.sh --install --home "$ACME_HOME" --accountemail "$e" --noprofile >/dev/null 2>&1) \
@@ -554,10 +553,10 @@ cert_acme() {
   if [ ! -f "$ACME_HOME/${d}_ecc/$d.cer" ]; then
     err "证书申请失败:"; printf '%s\n' "$out" | tail -n 6 | pipe_say; return 1
   fi
-  # 续期后由 acme.sh 回调：恢复密钥权限并重启服务
+  # 续期后由 acme.sh 回调：恢复密钥权限；Xray 每 3600 秒热加载证书 (官方文档)，无需重启
   "$a" --home "$ACME_HOME" --install-cert -d "$d" --ecc \
     --fullchain-file "$CERTS/$d.crt" --key-file "$CERTS/$d.key" \
-    --reloadcmd "chgrp $USR '$CERTS/$d.key'; chmod 640 '$CERTS/$d.key'; chmod 644 '$CERTS/$d.crt'; systemctl restart $SVC 2>/dev/null || rc-service $SVC restart 2>/dev/null || true" >/dev/null 2>&1 \
+    --reloadcmd "chgrp $USR '$CERTS/$d.key'; chmod 640 '$CERTS/$d.key'; chmod 644 '$CERTS/$d.crt'" >/dev/null 2>&1 \
     || { err "证书安装失败"; return 1; }
   fix_perms
   ok "证书已签发，自动续期已启用"
@@ -610,12 +609,25 @@ tls_json() {
 }
 
 # ── 网络: 监听 / 出口 ──
-# 监听模式 (按官方文档): 双栈 listen "::" · 仅 IPv4 "0.0.0.0" · 仅 IPv6 "::" + sockopt.V6Only
+# 监听模式 (按官方文档): "::" 与 "0.0.0.0" 等价，均为双栈监听
+#   双栈 listen "::" · 仅 IPv6 "::" + sockopt.V6Only · 仅 IPv4 须绑定本机具体的 IPv4 地址
+L4=
+local_ip4() { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
+# 切换到 v4 模式前取得本机 IPv4 → L4
+prep_listen() {
+  [ "$1" = v4 ] || return 0
+  L4=$(local_ip4)
+  [ -n "$L4" ] || { err "无法获取本机 IPv4 地址，无法设置仅 IPv4 监听"; return 1; }
+}
+# jq 函数: 从入站推断监听模式 (v4: 监听地址为具体 IPv4)
+LMODE_DEF='def lmode: (.listen // "::") as $l
+  | if .streamSettings.sockopt.V6Only == true then "v6"
+    elif ($l|test("^[0-9]+(\\.[0-9]+){3}$")) and $l != "0.0.0.0" then "v4" else "dual" end; ' 
 LISTEN_TIDY='(if (.streamSettings.sockopt // null) == {} then del(.streamSettings.sockopt) else . end)
   | (if (.streamSettings // null) == {} then del(.streamSettings) else . end)'
 listen_jq() {   # dual | v4 | v6 → 作用于单个入站的 jq 过滤器
   case $1 in
-    v4) echo ".listen=\"0.0.0.0\" | del(.streamSettings.sockopt.V6Only) | $LISTEN_TIDY" ;;
+    v4) echo ".listen=\"$L4\" | del(.streamSettings.sockopt.V6Only) | $LISTEN_TIDY" ;;
     v6) echo ".listen=\"::\" | .streamSettings.sockopt.V6Only=true | $LISTEN_TIDY" ;;
     *)  echo ".listen=\"::\" | del(.streamSettings.sockopt.V6Only) | $LISTEN_TIDY" ;;
   esac
@@ -623,9 +635,7 @@ listen_jq() {   # dual | v4 | v6 → 作用于单个入站的 jq 过滤器
 # 当前监听模式: 取首个入站；无入站时取已保存值，再按系统是否启用 IPv6 给默认
 cur_listen() {
   local m
-  m=$(jq -r '.inbounds[0] | if . == null then empty
-    elif .listen == "0.0.0.0" then "v4"
-    elif .streamSettings.sockopt.V6Only == true then "v6" else "dual" end' "$CFG" 2>/dev/null)
+  m=$(jq -r "$LMODE_DEF"'.inbounds[0] | if . == null then empty else lmode end' "$CFG" 2>/dev/null)
   [ -n "$m" ] || m=$(jq -r '._listen // empty' "$META" 2>/dev/null)
   [ -n "$m" ] || { has_ipv6 && m=dual || m=v4; }
   echo "$m"
@@ -635,15 +645,15 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 set_listen() {
   local new
   if [ "$1" != v4 ] && ! has_ipv6; then err "系统未启用 IPv6"; return 1; fi
-  new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || return 1
+  prep_listen "$1" || return 1
+  new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
   meta_set _listen "\"$1\""
   ok "监听模式已设为: $(listen_label "$1")"
+  [ "$1" = v4 ] && inf "已绑定本机 IPv4 $L4；本机地址变更后请重新设置一次"
   reload
 }
 
-# 出口优先级 (按官方文档): freedom 出站 streamSettings.sockopt
-#   优先 = UseIP + happyEyeballs(prioritizeIPv6)；仅 = ForceIPv4 / ForceIPv6
 cur_egress() {
   jq -r '([.outbounds[]|select(.tag=="direct")][0].streamSettings.sockopt // {}) as $s
     | if $s.domainStrategy == "UseIP" then (if $s.happyEyeballs.prioritizeIPv6 == true then "v6first" else "v4first" end)
@@ -659,16 +669,10 @@ egress_label() {
 }
 
 set_egress() {
-  local s new
-  case $1 in
-    v4first) s='{"domainStrategy":"UseIP","happyEyeballs":{"tryDelayMs":250,"prioritizeIPv6":false,"interleave":1,"maxConcurrentTry":4}}' ;;
-    v6first) s='{"domainStrategy":"UseIP","happyEyeballs":{"tryDelayMs":250,"prioritizeIPv6":true,"interleave":1,"maxConcurrentTry":4}}' ;;
-    v4only)  s='{"domainStrategy":"ForceIPv4"}' ;;
-    v6only)  s='{"domainStrategy":"ForceIPv6"}' ;;
-  esac
-  new=$(jq --argjson s "$s" '.outbounds |= map(if .tag=="direct" then
+  local new
+  new=$(jq --argjson s "$(egress_json "$1")" '.outbounds |= map(if .tag=="direct" then
       .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | del(.domainStrategy, .happyEyeballs)) + $s)
-      else . end)' "$CFG") || return 1
+      else . end)' "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
   ok "出口策略已设为: $(egress_label "$1")"
   reload
@@ -689,7 +693,7 @@ menu_net() {
       1) if choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6"; then
            case $t in 1) set_listen dual ;; 2) set_listen v4 ;; 3) set_listen v6 ;; esac
          fi ;;
-      2) if choose t "出口策略" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6"; then
+      2) if choose t "出口策略 (仅作用于 TCP；UDP 固定优先 IPv4)" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6"; then
            case $t in 1) set_egress v4first ;; 2) set_egress v6first ;; 3) set_egress v4only ;; 4) set_egress v6only ;; esac
          fi ;;
       0|q|Q) return ;;
@@ -701,8 +705,9 @@ menu_net() {
 # ── 新增入站 ──
 # 提交入站:  commit_inbound 标签 入站JSON 元数据JSON
 commit_inbound() {
-  local new
-  new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$(cur_listen)")]" "$CFG") || return 1
+  local new mode
+  mode=$(cur_listen); prep_listen "$mode" || return 1
+  new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$mode")]" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0     # 校验失败: 错误已写入结果区
   meta_set "$1" "$3"
   reload
@@ -821,68 +826,68 @@ menu_add() {
 # 分享链接遵循各协议官方规范:
 #   VLESS  Xray 分享链接标准 (XTLS/Xray-core#716)：值均 encodeURIComponent；自签证书用 pcs 固定指纹 (allowInsecure 已移除)
 #   SS     SIP002 / SIP022：2022 系列 userinfo 不做 base64，method/password 百分号编码
-#   Hy2    官方 URI：hysteria2://auth@host:port/?sni=..&insecure=0|1
+#   Hy2    官方 URI：hysteria2://auth@host:port/?sni=..&insecure=0|1；自签证书须同时附 pinSHA256=叶子证书指纹，正式证书不加 insecure/pin
+jr() { jq -r "$1"; }   # jr 过滤器 <<<JSON
 link_of() {   # link_of 标签 主机 [备注后缀]
-  local tag=$1 host=$2 sfx=${3:-} ib m proto port id flow net sec enc q path sni method pw auth pin
+  local tag=$1 host=$2 sfx=${3:-} ib m id flow q sec sni pin name port
   ib=$(jq -c --arg t "$tag" '.inbounds[]|select(.tag==$t)' "$CFG")
-  m=$(jq -c --arg t "$tag" '.[$t]//{}' "$META")
   [ -n "$ib" ] || return 1
-  proto=$(jq -r .protocol <<<"$ib"); port=$(jq -r .port <<<"$ib")
+  m=$(jq -c --arg t "$tag" '.[$t]//{}' "$META")
   [[ $host == *:* ]] && host="[$host]"
-  case $proto in
+  name=$(urlenc "$tag$sfx"); port=$(jr .port <<<"$ib")
+  case $(jr .protocol <<<"$ib") in
     vless)
-      id=$(jq -r '.settings.users[0].id' <<<"$ib")
-      flow=$(jq -r '.settings.users[0].flow//empty' <<<"$ib")
-      net=$(jq -r '.streamSettings.method' <<<"$ib")
-      sec=$(jq -r '.streamSettings.security//"none"' <<<"$ib")
-      enc=$(jq -r '.enc//"none"' <<<"$m")
-      q="encryption=$(urlenc "$enc")&security=$sec"
+      id=$(jr '.settings.users[0].id' <<<"$ib")
+      flow=$(jr '.settings.users[0].flow//empty' <<<"$ib")
+      sec=$(jr '.streamSettings.security//"none"' <<<"$ib")
+      q="encryption=$(urlenc "$(jr '.enc//"none"' <<<"$m")")&security=$sec"
       [ -n "$flow" ] && q+="&flow=$(urlenc "$flow")"
-      if [ "$net" = xhttp ]; then
-        path=$(jq -r '.streamSettings.xhttpSettings.path' <<<"$ib")
-        q+="&type=xhttp&mode=auto&path=$(urlenc "$path")"
+      if [ "$(jr '.streamSettings.method' <<<"$ib")" = xhttp ]; then
+        q+="&type=xhttp&mode=auto&path=$(urlenc "$(jr '.streamSettings.xhttpSettings.path' <<<"$ib")")"
       else
         q+="&type=tcp"
       fi
       case $sec in
         reality)
-          q+="&sni=$(urlenc "$(jq -r '.streamSettings.realitySettings.serverNames[0]' <<<"$ib")")"
-          q+="&fp=chrome&pbk=$(urlenc "$(jq -r '.pbk' <<<"$m")")"
-          q+="&sid=$(urlenc "$(jq -r '.streamSettings.realitySettings.shortIds[0]' <<<"$ib")")" ;;
+          q+="&sni=$(urlenc "$(jr '.streamSettings.realitySettings.serverNames[0]' <<<"$ib")")"
+          q+="&fp=chrome&pbk=$(urlenc "$(jr '.pbk' <<<"$m")")"
+          q+="&sid=$(urlenc "$(jr '.streamSettings.realitySettings.shortIds[0]' <<<"$ib")")" ;;
         tls)
-          sni=$(jq -r '.host' <<<"$m")
+          sni=$(jr '.host' <<<"$m")
           q+="&sni=$(urlenc "$sni")&fp=chrome&alpn=$(urlenc "h2,http/1.1")"
           if is_self "$CERTS/$sni.crt"; then pin=$(cert_pin "$CERTS/$sni.crt"); [ -n "$pin" ] && q+="&pcs=$pin"; fi ;;
       esac
-      echo "vless://$id@$host:$port?$q#$(urlenc "$tag$sfx")" ;;
+      echo "vless://$id@$host:$port?$q#$name" ;;
     shadowsocks)
-      method=$(jq -r '.settings.method' <<<"$ib"); pw=$(jq -r '.settings.password' <<<"$ib")
-      echo "ss://$(urlenc "$method"):$(urlenc "$pw")@$host:$port#$(urlenc "$tag$sfx")" ;;
+      echo "ss://$(urlenc "$(jr .settings.method <<<"$ib")"):$(urlenc "$(jr .settings.password <<<"$ib")")@$host:$port#$name" ;;
     hysteria)
-      auth=$(jq -r '.settings.users[0].auth' <<<"$ib")
-      sni=$(jq -r '.host' <<<"$m")
+      sni=$(jr '.host' <<<"$m")
       q="sni=$(urlenc "$sni")"
-      is_self "$CERTS/$sni.crt" && q+="&insecure=1"
-      echo "hysteria2://$(urlenc "$auth")@$host:$port/?$q#$(urlenc "$tag$sfx")" ;;
+      # 自签证书须同时附 insecure=1 与 pinSHA256 (叶子证书 SHA-256，64 位小写十六进制)；正式证书由 CA 链校验，不加
+      if is_self "$CERTS/$sni.crt"; then
+        pin=$(cert_pin "$CERTS/$sni.crt")
+        q+="&insecure=1"
+        [ -n "$pin" ] && q+="&pinSHA256=$pin"
+      fi
+      echo "hysteria2://$(urlenc "$(jr '.settings.users[0].auth' <<<"$ib")")@$host:$port/?$q#$name" ;;
   esac
 }
 
 # 显示入站信息与分享链接:  show_link 标签 [new]
 show_link() {
-  local tag=$1 desc port mh mode h i hs=() u
-  get_ip
-  mh=$(jq -r --arg t "$tag" '.[$t].host // empty' "$META")
-  mode=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|
-    if .listen == "0.0.0.0" then "v4" elif .streamSettings.sockopt.V6Only == true then "v6" else "dual" end' "$CFG")
+  local tag=$1 mode desc port mh h hs=() sfx
+  IFS=$'\t' read -r mode desc port < <(jq -r --arg t "$tag" "$LMODE_DEF"'.inbounds[]|select(.tag==$t)|
+    [ lmode,
+      (if .protocol=="vless" then
+         "VLESS · \(.streamSettings.method|ascii_upcase) · " +
+         (if (.streamSettings.security//"none")=="none" then "ENCRYPTION" else (.streamSettings.security|ascii_upcase) end)
+       elif .protocol=="shadowsocks" then "Shadowsocks · " + .settings.method
+       else "Hysteria2" end),
+      "\(.port)/" + (if .protocol=="hysteria" then "udp" elif .protocol=="shadowsocks" then "tcp+udp" else "tcp" end)
+    ] | join("\t")' "$CFG")
   [ -n "$mode" ] || { err "未找到入站"; return 1; }
-  desc=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|
-    if .protocol=="vless" then
-      "VLESS · \(.streamSettings.method|ascii_upcase) · " +
-      (if (.streamSettings.security//"none")=="none" then "ENCRYPTION" else (.streamSettings.security|ascii_upcase) end)
-    elif .protocol=="shadowsocks" then "Shadowsocks · " + .settings.method
-    else "Hysteria2" end' "$CFG")
-  port=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|
-    "\(.port)/" + (if .protocol=="hysteria" then "udp" elif .protocol=="shadowsocks" then "tcp+udp" else "tcp" end)' "$CFG")
+  mh=$(jq -r --arg t "$tag" '.[$t].host // empty' "$META")
+  get_ip
   [ "${2:-}" = new ] && { ok "已创建"; rule; }
   kv 名称 "$tag"
   kv 协议 "$desc"
@@ -891,20 +896,18 @@ show_link() {
   if [ -n "$mh" ]; then
     hs=("$mh")                                  # 域名: 单条链接
   else
-    case $mode in v4) hs=("$IP4") ;; v6) hs=("$IP6") ;; *) hs=("$IP4" "$IP6") ;; esac
-    for i in "${!hs[@]}"; do [ -n "${hs[$i]}" ] || unset "hs[$i]"; done
-    [ ${#hs[@]} -gt 0 ] && hs=("${hs[@]}") || hs=(YOUR_IP)
+    # shellcheck disable=SC2206  # IP 不含空白与通配符，借分词丢弃空值
+    case $mode in v4) hs=($IP4) ;; v6) hs=($IP6) ;; *) hs=($IP4 $IP6) ;; esac
+    [ ${#hs[@]} -gt 0 ] || hs=(YOUR_IP)
   fi
   for h in "${hs[@]}"; do
+    sfx=
     if [ ${#hs[@]} -gt 1 ]; then
-      if [[ $h == *:* ]]; then say "${D}IPv6${N}"; u=$(link_of "$tag" "$h" "-v6")
-      else say "${D}IPv4${N}"; u=$(link_of "$tag" "$h"); fi
-    else
-      u=$(link_of "$tag" "$h")
+      if [[ $h == *:* ]]; then say "${D}IPv6${N}"; sfx=-v6; else say "${D}IPv4${N}"; fi
     fi
-    say "$u"
+    say "$(link_of "$tag" "$h" "$sfx")"
   done
-  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书：VLESS 链接已附证书指纹 (pcs)；Hysteria2 需在客户端允许不安全连接"
+  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书：VLESS 链接已附证书指纹 (pcs)；Hysteria2 链接已附证书指纹 (pinSHA256)，仍需在客户端允许不安全连接"
   inf "请在防火墙 / 安全组放行上述端口"
 }
 
@@ -914,7 +917,7 @@ list_inbounds() {
   n=$(jq '.inbounds|length' "$CFG")
   if [ "$n" -eq 0 ]; then inf "暂无入站"; return 1; fi
   jq -r '.inbounds|to_entries[]|"\(.key+1)\t\(.value.tag)"' "$CFG" \
-    | while IFS=$'\t' read -r i t; do printf '%s%s%s %s\n' "$C" "$i" "$N" "$t"; done
+    | while IFS=$'\t' read -r i t; do item "$i" "$t"; done
   item 0 "返回上级"
 }
 
@@ -964,7 +967,7 @@ menu_cert() {
     item 0 "返回上级"
     ask c "选择" 0
     case $c in
-      1) pick_cert new && ok "证书就绪: $CERT_DOMAIN" ;;
+      1) pick_cert new ;;
       2) ask d "域名 ${D}(留空返回)${N}" ""
          [ -n "$d" ] || continue
          valid_name "$d" || { err "域名格式无效"; continue; }
@@ -993,8 +996,7 @@ menu_svc() {
     item 0 "返回上级"
     ask c "选择" 0
     case $c in
-      1) if [ "$(jq '.inbounds|length' "$CFG" 2>/dev/null)" = 0 ]; then warn "暂无入站，请先新增入站"
-         else svc start >/dev/null 2>&1; sleep 2; if is_up; then ok "已启动"; else err "启动失败"; logs 12; fi; fi ;;
+      1) reload start ;;
       2) svc stop >/dev/null 2>&1; ok "已停止" ;;
       3) reload ;;
       4) logs_live ;;
@@ -1019,6 +1021,8 @@ menu_update() {
   reload
 }
 
+acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
+
 # 严格卸载: 服务、定时任务、目录与数据、(本脚本创建的)用户与组，并逐项验证
 menu_uninstall() {
   local rmuser=0 rmgroup=0 left=0 p
@@ -1031,9 +1035,7 @@ menu_uninstall() {
   svc stop >/dev/null 2>&1
   # ACME: 官方卸载 + 兜底清理 crontab 中的残留条目
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
-  if crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; then
-    crontab -l 2>/dev/null | grep -vF "$ACME_HOME" | crontab -
-  fi
+  if acme_cron; then crontab -l 2>/dev/null | grep -vF "$ACME_HOME" | crontab -; fi
   # 服务文件
   if [ "$INIT" = systemd ]; then
     systemctl disable $SVC >/dev/null 2>&1
@@ -1058,15 +1060,23 @@ menu_uninstall() {
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组 $USR"; left=1; fi
-  if crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; then warn "残留定时任务"; left=1; fi
+  if acme_cron; then warn "残留定时任务"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; fi
   exit 0
 }
 
 # ── 主菜单 ──
+# 主界面只显示菜单；子操作若产生结果 (链接、日志等)，等用户确认后再返回并清空
+pause() {
+  [ -n "$BUF" ] || return 0
+  local _
+  read -r -p "${D}按回车返回${N}" _ || exit 0
+  BUF=
+}
 menu_main() {
   local c
   while :; do
+    BUF=
     screen
     item 1 "新增入站"
     item 2 "入站列表"
@@ -1081,22 +1091,21 @@ menu_main() {
     item 0 "退出脚本"
     ask c "选择" 0
     case $c in
-      1) menu_add ;;
-      2) menu_list ;;
-      3) menu_del ;;
+      1) menu_add; pause ;;
+      2) menu_list; pause ;;
+      3) menu_del; pause ;;
       4) menu_net ;;
       5) menu_cert ;;
       6) menu_svc ;;
-      7) menu_update ;;
+      7) menu_update; pause ;;
       8) menu_uninstall ;;
       0|q|Q) exit 0 ;;
-      *) err "无效选项" ;;
     esac
   done
 }
 
 main() {
-  trap 'echo; exit 0' INT
+  trap on_int INT
   [ -t 0 ] || { echo "请下载后在终端中运行: bash xray.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
