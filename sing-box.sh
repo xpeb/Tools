@@ -6,7 +6,7 @@
 #  入站  Shadowsocks / VLESS / Hysteria2 / AnyTLS / Snell（Snell 需 1.14.0+）
 #  传输  TCP / WebSocket / gRPC（VLESS）
 #  安全  REALITY / TLS（VLESS）
-#  网络  监听：双栈 / 仅 IPv4    出口：IPv4 优先 / IPv6 优先 / 仅 IPv4 / 仅 IPv6
+#  网络  监听：双栈 / 仅 IPv4 / 仅 IPv6    出口：IPv4 优先 / IPv6 优先 / 仅 IPv4 / 仅 IPv6
 #  系统  Debian / Ubuntu (systemd) · Alpine (OpenRC) · amd64 / arm64
 #  目录  /usr/local/etc/sing-box/（config.json 为唯一入站配置，证书在 certs/）
 #  运行  脚本需 root 执行；sing-box 进程以低权限用户 sing-box 运行
@@ -173,7 +173,7 @@ deps() {
   pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
 }
 
-has_ipv6()  { [ -s /proc/net/if_inet6 ]; }
+has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
 # 探测公网 IP:  pub_ip 4|6 正则 URL...
@@ -198,7 +198,8 @@ refresh_ver() { XVER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $3}'); }
 # ── 用户 / 权限 ──
 # 创建专用系统用户 (无登录 shell、无家目录)，并写入标记文件，卸载时据此删除
 ensure_user() {
-  local made_user=0 made_group=0
+  local made_user=0 made_group=0 parent=${DIR%/*}
+  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下 mkdir -p 会建成 700，sing-box 用户将无法访问
   mkdir -p "$DIR"
   id "$USR" >/dev/null 2>&1 && return 0
   if [ "$PM" = apt ]; then
@@ -209,7 +210,7 @@ ensure_user() {
     adduser -S -D -H -h /nonexistent -G "$USR" -s /sbin/nologin "$USR" && made_user=1
   fi
   if [ $made_user = 0 ]; then err "创建用户 $USR 失败"; exit 1; fi
-  [ $made_user = 1 ] && echo user >>"$MARK"
+  echo user >>"$MARK"
   [ $made_group = 1 ] && echo group >>"$MARK"
   return 0
 }
@@ -245,7 +246,6 @@ set_cap() {
   getcap "$BIN" 2>/dev/null | grep -q cap_net_bind_service && return 0
   setcap cap_net_bind_service=+ep "$BIN" 2>/dev/null \
     || warn "setcap 失败 (文件系统不支持 xattr?)，sing-box 用户无法监听 1024 以下端口"
-  return 0
 }
 
 # ── 服务 ──
@@ -353,7 +353,7 @@ reload() {
     return 0
   fi
   svc "${1:-restart}" >/dev/null 2>&1
-  sleep 1
+  sleep 2
   if is_up; then ok "服务运行中"; else err "服务启动失败，启动输出:"; logs 12; return 1; fi
 }
 
@@ -423,7 +423,8 @@ EOF
 cfg_commit() {
   local t=$DIR/new.json out
   printf '%s\n' "$1" | jq . >"$t" 2>/dev/null || { err "JSON 无效"; rm -f "$t"; return 1; }
-  if ! out=$("$BIN" check -c "$t" 2>&1); then
+  # 无入站的配置部分内核版本会拒绝，仅做 JSON 校验
+  if [ "$(jq '.inbounds|length' "$t")" != 0 ] && ! out=$("$BIN" check -c "$t" 2>&1); then
     err "配置校验失败"
     printf '%s\n' "$out" | tail -n 8 | pipe_say
     rm -f "$t"; return 1
@@ -472,7 +473,9 @@ ask_port() {
   while :; do
     ask p "监听端口 ${D}(${kl}，0 返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
-    if ! [[ $p =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then bad "端口无效，范围 1-65535"; continue; fi
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]]; then bad "端口无效，范围 1-65535"; continue; fi
+    p=$((10#$p))                           # 08080 → 8080，避免被当作八进制 / 非法 JSON 数字
+    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then bad "端口无效，范围 1-65535"; continue; fi
     port_busy "$p" "$2" && continue
     printf -v "$1" '%s' "$p"; return 0
   done
@@ -521,6 +524,7 @@ cert_acme() {
   local d=$1 e=$2 a=$ACME_HOME/acme.sh t u out
   valid_name "$d" || { err "域名格式无效"; return 1; }
   warn "需要域名已解析到本机，且 80 端口空闲"
+  port_used 80 tcp && { err "TCP 80 已被占用，无法使用 standalone 验证"; return 1; }
   dim "正在安装依赖 (socat / cron)…"
   if [ "$PM" = apt ]; then
     pkg socat cron || warn "依赖安装失败，申请可能不成功"
@@ -559,10 +563,9 @@ cert_acme() {
 pick_cert() {
   local f c d e list=() opts=()
   CERT_DOMAIN=
-  mkdir -p "$CERTS"
   if [ "${1:-}" != new ]; then
     for f in "$CERTS"/*.crt; do [ -f "$f" ] && { d=${f##*/}; list+=("${d%.crt}"); }; done
-    for c in "${list[@]}"; do opts+=("$c"); done
+    opts=("${list[@]}")
   fi
   opts+=("自签证书" "导入证书" "申请证书")
   choose c "证书选择" "${opts[@]}" || return 1
@@ -577,7 +580,6 @@ pick_cert() {
          cert_acme "$d" "$e" || return 1; CERT_DOMAIN=$d ;;
     esac
   fi
-  fix_perms
   return 0
 }
 
@@ -701,13 +703,13 @@ commit_inbound() {
 
 add_ss() {
   local t method n port pw tag ib
-  choose t "加密方式" "aes-128-gcm" "aes-256-gcm" "chacha20-poly1305" || return
+  choose t "加密方式" "2022-blake3-aes-128-gcm" "2022-blake3-aes-256-gcm" "2022-blake3-chacha20-poly1305" || return
   case $t in
     1) method=2022-blake3-aes-128-gcm; n=16 ;;
     2) method=2022-blake3-aes-256-gcm; n=32 ;;
     3) method=2022-blake3-chacha20-poly1305; n=32 ;;
   esac
-  ask_port port both "$(rand_port)" || return
+  ask_port port both 8388 || return
   pw=$(openssl rand -base64 "$n")
   tag="ss-$port"
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg m "$method" --arg p "$pw" \
@@ -788,7 +790,7 @@ add_vless() {
 add_tls_pw() {
   local port pw tag ib
   pick_cert || return
-  ask_port port "$3" 443 || return
+  ask_port port "$3" 8443 || return
   pw=$(openssl rand -hex 16)
   tag="$2-$port"
   ib=$(jq -nc --arg ty "$1" --arg tag "$tag" --argjson port "$port" --arg p "$pw" \
@@ -807,7 +809,7 @@ add_snell() {
   snell_ok || { err "Snell 需要 sing-box 1.14.0 或更高版本，请先更新内核"; return; }
   choose t "协议版本" "版本 5" "版本 6" || return
   case $t in 1) v=5 ;; 2) v=6 ;; esac
-  ask_port port tcp "$(rand_port)" || return
+  ask_port port tcp 8388 || return
   psk=$(openssl rand -hex 16)
   tag="snell-$port"
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --argjson v "$v" --arg k "$psk" \
@@ -818,8 +820,8 @@ add_snell() {
 menu_add() {
   local c
   screen "新增入站"
-  choose c "协议类型" "Shadowsocks" "VLESS" "Hysteria2" "AnyTLS" "Snell" || return
-  case $c in 1) add_ss ;; 2) add_vless ;; 3) add_hy2 ;; 4) add_anytls ;; 5) add_snell ;; esac
+  choose c "协议类型" "VLESS" "Shadowsocks" "Hysteria2" "AnyTLS" "Snell" || return
+  case $c in 1) add_vless ;; 2) add_ss ;; 3) add_hy2 ;; 4) add_anytls ;; 5) add_snell ;; esac
 }
 
 # ── 分享链接 ──
@@ -928,7 +930,8 @@ pick_tag() {   # → PICKED
   PICKED=
   list_inbounds || return 1
   ask c "序号" ""
-  [[ $c =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] || return 1
+  [[ $c =~ ^[0-9]{1,6}$ ]] || return 1
+  c=$((10#$c)); [ "$c" -ge 1 ] || return 1
   PICKED=$(jq -r --argjson i "$((c-1))" '.inbounds[$i].tag//empty' "$CFG")
   [ -n "$PICKED" ]
 }
