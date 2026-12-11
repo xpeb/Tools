@@ -33,7 +33,7 @@ ACME_HOME=$DIR/.acme
 ACME_VER=3.1.8               # acme.sh 固定版本 (下载失败时回退 master)
 MARK=$DIR/.created           # 记录由本脚本创建的用户/组，卸载时据此精确删除
 
-PM=; INIT=; ARCH=; IPV=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
+PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
 CERT_DOMAIN=; RPRIV=; RPUB=; DEC=; ENC=
 SNIFF='{"enabled":true,"destOverride":["http","tls","quic"]}'
 
@@ -53,9 +53,9 @@ rule() { say "$D$HRS$N"; }
 ok()   { say "$G✓$N $*"; }
 err()  { say "$R✗$N $*"; }
 warn() { say "$Y!$N $*"; }
-inf()  { say "$D$*$N"; }
-kv()   { say "$D$1$N $2"; }
-row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 同 kv，但不进入结果区
+inf()  { say "$(dim "$@")"; }
+row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 键值行 (不进入结果区)
+kv()   { say "$(row "$@")"; }                            # 同 row，但进入结果区
 bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 输入校验提示，不进入结果区
 pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
 on_int() { echo; exit 0; }
@@ -108,6 +108,9 @@ choose() {
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
+
+# 菜单页脚与输入:  sel 变量 [末项名称]
+sel() { item 0 "${2:-返回上级}"; ask "$1" "选择" 0; }
 
 # 页头:  screen [页面名]
 # 清屏后在顶栏下显示上一步的结果 (BUF)；分割线长度与顶栏显示宽度一致
@@ -175,7 +178,7 @@ deps() {
 has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
-# 公网 IPv4 / IPv6 → IP4 / IP6 (IPV = 首选)
+# 公网 IPv4 / IPv6 → IP4 / IP6
 # 探测公网 IP:  pub_ip 4|6 正则 URL...
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
@@ -189,7 +192,7 @@ get_ip() {
   [ -n "$IPDONE" ] && return 0
   IP4=$(pub_ip 4 '^[0-9]+(\.[0-9]+){3}$' https://api.ipify.org https://ifconfig.me https://icanhazip.com)
   has_v6_global && IP6=$(pub_ip 6 '^[0-9a-fA-F:]*:[0-9a-fA-F:]*$' https://api6.ipify.org https://ifconfig.me https://icanhazip.com)
-  IPV=${IP4:-${IP6:-YOUR_IP}}; IPDONE=1
+  IPDONE=1
 }
 
 refresh_ver() { XVER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $2}'); }
@@ -576,7 +579,7 @@ pick_cert() {
     CERT_DOMAIN=${list[$((c-1))]}
   else
     case $((c - ${#list[@]})) in
-      1) get_ip; ask d "域名或 IP" "$IPV"; cert_self "$d" || return 1; CERT_DOMAIN=$d ;;
+      1) get_ip; ask d "域名或 IP" "${IP4:-$IP6}"; cert_self "$d" || return 1; CERT_DOMAIN=$d ;;
       2) cert_import || return 1 ;;
       3) ask d "域名 ${D}(留空返回)${N}" ""; [ -n "$d" ] || return 1
          ask e "邮箱 ${D}(接收到期提醒)${N}" "admin@$d"
@@ -626,11 +629,9 @@ LMODE_DEF='def lmode: (.listen // "::") as $l
 LISTEN_TIDY='(if (.streamSettings.sockopt // null) == {} then del(.streamSettings.sockopt) else . end)
   | (if (.streamSettings // null) == {} then del(.streamSettings) else . end)'
 listen_jq() {   # dual | v4 | v6 → 作用于单个入站的 jq 过滤器
-  case $1 in
-    v4) echo ".listen=\"$L4\" | del(.streamSettings.sockopt.V6Only) | $LISTEN_TIDY" ;;
-    v6) echo ".listen=\"::\" | .streamSettings.sockopt.V6Only=true | $LISTEN_TIDY" ;;
-    *)  echo ".listen=\"::\" | del(.streamSettings.sockopt.V6Only) | $LISTEN_TIDY" ;;
-  esac
+  local l=:: v='del(.streamSettings.sockopt.V6Only)'
+  case $1 in v4) l=$L4 ;; v6) v='.streamSettings.sockopt.V6Only=true' ;; esac
+  echo ".listen=\"$l\" | $v | $LISTEN_TIDY"
 }
 # 当前监听模式: 取首个入站；无入站时取已保存值，再按系统是否启用 IPv6 给默认
 cur_listen() {
@@ -687,8 +688,7 @@ menu_net() {
     hr
     item 1 "监听模式"
     item 2 "出口策略"
-    item 0 "返回上级"
-    ask c "选择" 0
+    sel c
     case $c in
       1) if choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6"; then
            case $t in 1) set_listen dual ;; 2) set_listen v4 ;; 3) set_listen v6 ;; esac
@@ -964,8 +964,7 @@ menu_cert() {
     [ $any = 1 ] || dim "暂无证书"
     item 1 "新增证书"
     item 2 "删除证书"
-    item 0 "返回上级"
-    ask c "选择" 0
+    sel c
     case $c in
       1) pick_cert new ;;
       2) ask d "域名 ${D}(留空返回)${N}" ""
@@ -993,8 +992,7 @@ menu_svc() {
     item 2 "停止服务"
     item 3 "重启服务"
     item 4 "实时日志"
-    item 0 "返回上级"
-    ask c "选择" 0
+    sel c
     case $c in
       1) reload start ;;
       2) svc stop >/dev/null 2>&1; ok "已停止" ;;
@@ -1088,8 +1086,7 @@ menu_main() {
     item 7 "更新内核"
     item 8 "卸载程序" "$R"
     hr
-    item 0 "退出脚本"
-    ask c "选择" 0
+    sel c 退出脚本
     case $c in
       1) menu_add; pause ;;
       2) menu_list; pause ;;
