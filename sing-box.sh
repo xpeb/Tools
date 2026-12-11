@@ -100,7 +100,9 @@ choose() {
   while :; do
     ask __c "选择" 0
     [[ $__c == [qQ] ]] && return 1
-    if ! [[ $__c =~ ^[0-9]+$ ]] || [ "$__c" -gt "$#" ]; then bad "无效选项"; continue; fi
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选项"; continue; fi
+    __c=$((10#$__c))                       # 避免 08 之类被当作八进制
+    if [ "$__c" -gt "$#" ]; then bad "无效选项"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
@@ -160,8 +162,8 @@ pkg() {
 }
 
 deps() {
-  local c need=0 pk=(curl jq tar openssl ca-certificates)
-  for c in curl jq tar openssl; do command -v "$c" >/dev/null 2>&1 || need=1; done
+  local c need=0 pk=(curl jq tar openssl ca-certificates iproute2)
+  for c in curl jq tar openssl ip; do command -v "$c" >/dev/null 2>&1 || need=1; done
   if [ "$INIT" = openrc ]; then
     pk+=(libcap-utils)
     command -v setcap >/dev/null 2>&1 || need=1
@@ -232,7 +234,6 @@ fix_perms() {
   done
   [ -d "$ACME_HOME" ] && chmod 700 "$ACME_HOME"
   set_cap
-  return 0
 }
 
 # Alpine (OpenRC) 用 setcap 授予绑定 1024 以下端口的能力 (systemd 由 AmbientCapabilities 处理)
@@ -492,6 +493,7 @@ valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
 cert_self() {
   local d=$1 san
   valid_name "$d" || { err "域名格式无效"; return 1; }
+  if [ -f "$CERTS/$d.crt" ] && ! yn "certs/$d.crt 已存在，覆盖会使旧证书指纹 / 分享链接失效，继续?" n; then return 1; fi
   if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then san="IP:$d"; else san="DNS:$d"; fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
     -keyout "$CERTS/$d.key" -out "$CERTS/$d.crt" -subj "/CN=$d" \
@@ -507,6 +509,8 @@ cert_import() {
   ask c "证书文件 (fullchain)" ""; ask k "私钥文件" ""
   [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在，请检查路径"; return 1; }
   openssl x509 -in "$c" -noout 2>/dev/null || { err "证书格式无效"; return 1; }
+  [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k" -pubout 2>/dev/null)" ] \
+    || { err "证书与私钥不匹配 (或私钥已加密 / 格式无效)"; return 1; }
   install -m 644 "$c" "$CERTS/$d.crt" && install -m 600 "$k" "$CERTS/$d.key" || return 1
   CERT_DOMAIN=$d
   fix_perms
@@ -601,26 +605,38 @@ tls_json() {
 }
 
 # ── 网络: 监听 / 出口 ──
-# 监听模式: 双栈 listen "::" · 仅 IPv4 "0.0.0.0"
-listen_jq() { case $1 in v4) echo '.listen="0.0.0.0"' ;; *) echo '.listen="::"' ;; esac; }
+# 监听模式: "::" 双栈 · 仅 IPv4 "0.0.0.0" · 仅 IPv6 须绑定本机具体的 IPv6 地址 (sing-box 无 V6Only 选项)
+L6=
+local_ip6() { ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
+# 切换到 v6 模式前取得本机 IPv6 → L6
+prep_listen() {
+  [ "$1" = v6 ] || return 0
+  L6=$(local_ip6)
+  [ -n "$L6" ] || { err "无法获取本机 IPv6 地址，无法设置仅 IPv6 监听"; return 1; }
+}
+# jq 函数: 从入站推断监听模式
+LMODE_DEF='def lmode: (.listen // "::") as $l | if $l == "::" then "dual" elif $l == "0.0.0.0" then "v4" else "v6" end; '
+listen_jq() { case $1 in v4) echo '.listen="0.0.0.0"' ;; v6) echo ".listen=\"$L6\"" ;; *) echo '.listen="::"' ;; esac; }
 
 # 当前监听模式: 取首个入站；无入站时取已保存值，再按系统是否启用 IPv6 给默认
 cur_listen() {
   local m
-  m=$(jq -r '.inbounds[0] | if . == null then empty elif .listen == "0.0.0.0" then "v4" else "dual" end' "$CFG" 2>/dev/null)
+  m=$(jq -r "$LMODE_DEF"'.inbounds[0] | if . == null then empty else lmode end' "$CFG" 2>/dev/null)
   [ -n "$m" ] || m=$(jq -r '._listen // empty' "$META" 2>/dev/null)
   [ -n "$m" ] || { has_ipv6 && m=dual || m=v4; }
   echo "$m"
 }
-listen_label() { case $1 in v4) echo "仅 IPv4" ;; *) echo "双栈 (IPv4 + IPv6)" ;; esac; }
+listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈 (IPv4 + IPv6)" ;; esac; }
 
 set_listen() {
   local new
   if [ "$1" != v4 ] && ! has_ipv6; then err "系统未启用 IPv6"; return 1; fi
+  prep_listen "$1" || return 1
   new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
   meta_set _listen "\"$1\""
   ok "监听模式已设为: $(listen_label "$1")"
+  [ "$1" = v6 ] && inf "已绑定本机 IPv6 $L6；本机地址变更后请重新设置一次"
   reload
 }
 
@@ -659,8 +675,8 @@ menu_net() {
     item 2 "出口策略"
     sel c
     case $c in
-      1) if choose t "监听模式" "双栈监听" "仅 IPv4"; then
-           case $t in 1) set_listen dual ;; 2) set_listen v4 ;; esac
+      1) if choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6"; then
+           case $t in 1) set_listen dual ;; 2) set_listen v4 ;; 3) set_listen v6 ;; esac
          fi ;;
       2) if choose t "出口策略" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6"; then
            case $t in 1) set_egress v4first ;; 2) set_egress v6first ;; 3) set_egress v4only ;; 4) set_egress v6only ;; esac
@@ -674,8 +690,9 @@ menu_net() {
 # ── 新增入站 ──
 # 提交入站:  commit_inbound 标签 入站JSON 元数据JSON
 commit_inbound() {
-  local new
-  new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$(cur_listen)")]" "$CFG") || { err "配置生成失败"; return 1; }
+  local new mode
+  mode=$(cur_listen); prep_listen "$mode" || return 1
+  new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$mode")]" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0     # 校验失败: 错误已写入结果区
   meta_set "$1" "$3"
   reload
@@ -859,8 +876,8 @@ link_of() {   # link_of 标签 主机 [备注后缀]
 # 显示入站信息与分享链接:  show_link 标签 [new]
 show_link() {
   local tag=$1 mode ty desc port mh h hs=() sfx
-  IFS=$'\t' read -r mode ty desc port < <(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|
-    [ (if .listen == "0.0.0.0" then "v4" else "dual" end), .type,
+  IFS=$'\t' read -r mode ty desc port < <(jq -r --arg t "$tag" "$LMODE_DEF"'.inbounds[]|select(.tag==$t)|
+    [ lmode, .type,
       (if .type=="vless" then
          "VLESS · \((.transport.type // "tcp")|ascii_upcase) · " + (if .tls.reality.enabled == true then "REALITY" else "TLS" end)
        elif .type=="shadowsocks" then "Shadowsocks · " + .method
@@ -881,7 +898,7 @@ show_link() {
     hs=("$mh")                                  # 域名: 单条链接
   else
     # shellcheck disable=SC2206  # IP 不含空白与通配符，借分词丢弃空值
-    case $mode in v4) hs=($IP4) ;; *) hs=($IP4 $IP6) ;; esac
+    case $mode in v4) hs=($IP4) ;; v6) hs=($IP6) ;; *) hs=($IP4 $IP6) ;; esac
     [ ${#hs[@]} -gt 0 ] || hs=(YOUR_IP)
   fi
   for h in "${hs[@]}"; do
