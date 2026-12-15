@@ -467,7 +467,7 @@ ask_port() {
   case $2 in tcp) kl=TCP ;; udp) kl=UDP ;; *) kl="TCP+UDP" ;; esac
   while port_busy "$d" "$2" q; do d=$(( RANDOM % 50000 + 10000 )); done
   while :; do
-    ask p "端口 ${D}(${kl}，0 返回)${N}" "$d"
+    ask p "端口${D}(${kl}，0=返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
       bad "端口 1-65535"; continue
@@ -482,7 +482,7 @@ ask_new_port() {   # ask_new_port 变量 kind 旧端口
   local p=$3 d=$3 k=$2 lbl
   case $k in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "端口 ${D}(${lbl}，当前 $d，0 返回)${N}" "$d"
+    ask p "端口${D}(${lbl}，当前 $d，0=返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
       bad "端口 1-65535"; continue
@@ -517,7 +517,7 @@ valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
 # 询问域名: ask_domain 变量 (空/无效返回)
 ask_domain() {
   local __d
-  ask __d "域名 ${D}(空返回)${N}" ""
+  ask __d "域名${D}(空返回)${N}" ""
   [ -n "$__d" ] || return 1
   valid_name "$__d" || { err "域名无效"; return 1; }
   printf -v "$1" '%s' "$__d"
@@ -528,7 +528,7 @@ cert_self() {
   local d=$1
   valid_name "$d" || { err "域名无效"; return 1; }
   if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then err "需域名，不支持 IP"; return 1; fi
-  if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt? (旧链接将失效)" n; then return 1; fi
+  if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt? 旧链接将失效" n; then return 1; fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
     -keyout "$CERTS/$d.key" -out "$CERTS/$d.crt" -subj "/CN=$d" \
     -addext "subjectAltName=DNS:$d" >/dev/null 2>&1 || { err "生成失败"; return 1; }
@@ -539,7 +539,7 @@ cert_self() {
 cert_import() {
   local d c k
   ask_domain d || return 1
-  ask c "证书 (fullchain)" ""; ask k "私钥" ""
+  ask c "证书(fullchain)" ""; ask k "私钥" ""
   [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在"; return 1; }
   openssl x509 -in "$c" -noout 2>/dev/null || { err "证书格式无效"; return 1; }
   [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k" -pubout 2>/dev/null)" ] \
@@ -552,7 +552,7 @@ cert_import() {
 
 cert_acme() {
   local d=$1 e=$2 a=$ACME_HOME/acme.sh t out
-  warn "域名需解析到本机且 80 空闲"
+  warn "域名需解析到本机，80 空闲"
   port_used 80 tcp && { err "TCP 80 已占用"; return 1; }
   dim "安装依赖…"
   if [ "$PM" = apt ]; then
@@ -602,11 +602,11 @@ pick_cert() {
     CERT_DOMAIN=${list[$((c-1))]}
   else
     case $((c - ${#list[@]})) in
-      1) ask d "自签域名 ${D}(仅 SNI)${N}" "bing.com"
+      1) ask d "自签域名${D}(仅 SNI)${N}" "bing.com"
          cert_self "$d" || return 1; CERT_DOMAIN=$d ;;
       2) cert_import || return 1 ;;
       3) ask_domain d || return 1
-         ask e "邮箱 ${D}(到期提醒)${N}" "admin@$d"
+         ask e "邮箱${D}(到期提醒)${N}" "admin@$d"
          cert_acme "$d" "$e" || return 1; CERT_DOMAIN=$d ;;
     esac
   fi
@@ -665,7 +665,7 @@ cur_listen() {
   [ -n "$m" ] || { has_v6_global && m=dual || m=v4; }
   echo "$m"
 }
-listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈 (IPv4 + IPv6)" ;; esac; }
+listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈" ;; esac; }
 
 set_listen() {
   local new
@@ -675,7 +675,7 @@ set_listen() {
   cfg_commit "$new" || return 0
   meta_set _listen "\"$1\""
   ok "监听: $(listen_label "$1")"
-  [ "$1" = v4 ] && inf "已绑定 $L4，地址变更后需重设"
+  [ "$1" = v4 ] && inf "已绑定 $L4（变更需重设）"
   reload
 }
 
@@ -764,7 +764,7 @@ menu_edit() {
         ;;
       path)
         cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.streamSettings.xhttpSettings.path // ""' "$CFG")
-        ask path "XHTTP 路径 ${D}(当前 $cur，0 返回)${N}" "$cur"
+        ask path "XHTTP 路径${D}(当前 $cur，0=返回)${N}" "$cur"
         [ "$path" = 0 ] && continue
         [[ $path == /* ]] || path=/$path
         [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; continue; }
@@ -775,7 +775,7 @@ menu_edit() {
         ;;
       sni)
         cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.streamSettings.realitySettings.serverNames[0] // ""' "$CFG")
-        ask d "伪装域名 ${D}(当前 $cur，0 返回)${N}" "$cur"
+        ask d "伪装域名${D}(当前 $cur，0=返回)${N}" "$cur"
         [ "$d" = 0 ] && continue
         d=${d#*://}; d=${d%%/*}; d=${d%%:*}
         valid_name "$d" || { err "域名无效"; continue; }
@@ -832,7 +832,7 @@ menu_net() {
     sel c
     case $c in
       1) choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" && set_listen "${lm[t-1]}" ;;
-      2) choose t "出口策略 (UDP 固定 IPv4 优先)" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6" && set_egress "${eg[t-1]}" ;;
+      2) choose t "出口策略" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6" && set_egress "${eg[t-1]}" ;;
       0) return ;;
       *) err "无效" ;;
     esac
@@ -863,7 +863,7 @@ add_vless() {
     reality)
       ask_port port tcp 443 || return
       [ "$port" != 443 ] && warn "建议使用 443 端口"
-      ask d "伪装域名 ${D}(TLS 1.3，0 返回)${N}" "addons.mozilla.org"
+      ask d "伪装域名${D}(TLS 1.3，0=返回)${N}" "addons.mozilla.org"
       [ "$d" = 0 ] && return
       d=${d#*://}; d=${d%%/*}; d=${d%%:*}
       valid_name "$d" || { err "域名无效"; return; }
@@ -883,7 +883,7 @@ add_vless() {
   esac
 
   if [ "$net" = xhttp ]; then
-    ask path "XHTTP 路径 ${D}(0 返回)${N}" "/$(openssl rand -hex 4)"
+    ask path "XHTTP 路径${D}(0=返回)${N}" "/$(openssl rand -hex 4)"
     [ "$path" = 0 ] && return
     [[ $path == /* ]] || path=/$path
     [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; return; }
@@ -982,9 +982,9 @@ link_of() {   # link_of 标签 主机 [备注后缀]
     vless)
       q="encryption=$(urlenc "$enc")&security=$sec"
       [ -n "$flow" ] && q+="&flow=$(urlenc "$flow")"
-      if [ "$net" = xhttp ]; then q+="&type=xhttp&mode=auto&path=$(urlenc "$path")"; else q+="&type=tcp"; fi
+      if [ "$net" = xhttp ]; then q+="&type=xhttp&mode=auto&path=$(urlenc "$path")"; [ -n "$sni" ] && q+="&host=$(urlenc "$sni")"; else q+="&type=tcp"; fi
       case $sec in
-        reality) q+="&sni=$(urlenc "$sni")&fp=chrome&pbk=$(urlenc "$pbk")&sid=$(urlenc "$sid")" ;;
+        reality) q+="&sni=$(urlenc "$sni")&fp=chrome&pbk=$(urlenc "$pbk")&sid=$(urlenc "$sid")&spx=%2F" ;;
         tls)
           q+="&sni=$(urlenc "$sni")&fp=chrome&alpn=$(urlenc "h2,http/1.1")"
           if is_self "$CERTS/$sni.crt"; then pin=$(cert_pin "$CERTS/$sni.crt"); [ -n "$pin" ] && q+="&pcs=$pin"; fi ;;
@@ -1038,8 +1038,8 @@ show_link() {
     fi
     say "$(link_of "$tag" "$h" "$sfx")"
   done
-  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书 (SNI: $mh)：链接已附指纹，客户端仍需允许不安全连接"
-  inf "请放行上述端口"
+  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书($mh)：已附指纹，需允许不安全连接"
+  inf "请放行端口"
 }
 
 # ── 入站列表/删除 ──
@@ -1154,7 +1154,7 @@ acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p rest
   screen "卸载脚本"
-  yn "确认卸载并删除全部数据?" n || return
+  yn "确认卸载全部数据?" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -1255,7 +1255,7 @@ cn_set() {
       fetch_file "$GEOIP_FILE" \
         https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat \
         https://github.com/v2fly/geoip/releases/latest/download/geoip.dat \
-        || { err "下载 geoip 数据库失败"; return 1; }
+        || { err "下载 geoip.dat 失败"; return 1; }
       chmod 644 "$GEOIP_FILE"
     }
     new=$(jq '
@@ -1274,7 +1274,7 @@ cn_set() {
       || { err "配置生成失败"; return 1; }
   fi
   cfg_commit "$new" || return
-  if [ "$on" = 1 ]; then ok "已开启: 禁止大陆访问"; else ok "已关闭: 禁止大陆访问"; fi
+  if [ "$on" = 1 ]; then ok "已开启"; else ok "已关闭"; fi
   reload
 }
 
@@ -1301,7 +1301,7 @@ bt_set() {
       || { err "配置生成失败"; return 1; }
   fi
   cfg_commit "$new" || return
-  if [ "$on" = 1 ]; then ok "已开启: 禁止 BT/PT"; else ok "已关闭: 禁止 BT/PT"; fi
+  if [ "$on" = 1 ]; then ok "已开启"; else ok "已关闭"; fi
   reload
 }
 
@@ -1429,13 +1429,13 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP ${D}(0 返回)${N}" ""
+    ask dip "目标 IP${D}(0=返回)${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
     bad "IPv4 无效"
   done
   while :; do
-    ask dp "目标端口 ${D}(0 返回)${N}" ""
+    ask dp "目标端口${D}(0=返回)${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
     bad "端口 1-65535"
@@ -1454,7 +1454,7 @@ relay_del() {
   local -a arr out
   mapfile -t arr < <(relay_lines)
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号 ${D}(0 返回)${N}" 0
+  ask c "删除序号${D}(0=返回)${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1480,14 +1480,14 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除本脚本中转规则与服务" n || return
+  yn "确认卸载 nftables? 将清除规则与服务" n || return
   relay_remove
   : > "$RELAY_CONF"
   if [ $had = 1 ]; then
     nft_pkg_remove || { err "卸载 nftables 失败"; return 1; }
   fi
   rm -f "$NFT_MARK"
-  if [ $had = 0 ]; then ok "nftables 未安装，已清理相关配置"; else ok "已卸载 nftables"; fi
+  if [ $had = 0 ]; then ok "nftables 未安装，已清理配置"; else ok "已卸载 nftables"; fi
 }
 
 menu_relay() {
@@ -1514,7 +1514,7 @@ menu_relay() {
     case $c in
       1) relay_add ;;
       2) relay_del ;;
-      3) relay_apply_rules && ok "规则已重载" ;;
+      3) relay_apply_rules && ok "已重载" ;;
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
@@ -1577,7 +1577,7 @@ cn_fetch() {   # cn_fetch -4|-6 google|meta
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="页面无判定字段 (HTTP $http)"
+    CN_REASON="无判定字段(HTTP $http)"
   done
   CN_CODE=
   return 1
@@ -1606,13 +1606,11 @@ menu_check() {
     [ "$g" = CN ] && s="Google 送中"
     [ "$m" = CN ] && s="${s:+$s · }Meta 送中"
     if [ -z "$g" ] || [ -z "$m" ]; then s+=" · 另一项获取失败"; fi
-    err "结论: $s"
-    [ "$g" = CN ] && inf "Google 送中: YouTube 无广告，但 Gemini/AI Studio 不可用，Google Voice/Play 易风控"
-    [ "$m" = CN ] && inf "Meta 送中: IG 音乐受限、登录验证码频繁、广告账户易封"
+    err "$s"
   elif [ -z "$g" ] || [ -z "$m" ]; then
-    warn "结论: 部分检测失败（网络不通或页面结构变化）"
+    warn "部分检测失败"
   else
-    ok "结论: Google 与 Meta 均未送中"
+    ok "均未送中"
   fi
 }
 
@@ -1678,7 +1676,7 @@ main() {
     xray_install || exit 1
     cfg_init
     svc_write
-    ok "安装完成，请新增入站"
+    ok "安装完成"
   else
     cfg_init
     refresh_ver
