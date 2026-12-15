@@ -54,7 +54,7 @@ err()  { say "$R✗$N $*"; }
 warn() { say "$Y!$N $*"; }
 dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示（不入结果区）
 inf()  { say "$(dim "$@")"; }
-row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
+row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
 kv()   { say "$(row "$@")"; }                            # 同上，入结果区
 bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 校验提示（不入结果区）
 pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
@@ -1211,7 +1211,7 @@ nft_install() {
 }
 nft_state() {
   if ! nft_present; then echo "未安装"
-  elif nft list table ip "$NFT_TABLE" >/dev/null 2>&1; then echo "规则已加载"
+  elif nft list table ip "$NFT_TABLE" >/dev/null 2>&1; then printf '%s规则已加载%s' "$G" "$N"
   else echo "已安装 · 无规则"; fi
 }
 
@@ -1227,7 +1227,7 @@ fetch_file() {   # fetch_file 文件 URL...
 cn_enabled() {
   jq -e '(.routing.rules // []) | any((.source // []) | index("geoip:cn"))' "$CFG" >/dev/null 2>&1
 }
-cn_label() { if cn_enabled; then echo "已开启"; else echo "已关闭"; fi; }
+cn_label() { if cn_enabled; then printf '%s已开启%s' "$G" "$N"; else echo "已关闭"; fi; }
 cn_set() {
   local on=$1 new
   if [ "$on" = 1 ]; then
@@ -1262,7 +1262,7 @@ cn_set() {
 bt_enabled() {
   jq -e '(.routing.rules // []) | any((.protocol // []) | index("bittorrent"))' "$CFG" >/dev/null 2>&1
 }
-bt_label() { if bt_enabled; then echo "已开启"; else echo "已关闭"; fi; }
+bt_label() { if bt_enabled; then printf '%s已开启%s' "$G" "$N"; else echo "已关闭"; fi; }
 bt_set() {
   local on=$1 new
   if [ "$on" = 1 ]; then
@@ -1475,8 +1475,8 @@ menu_relay() {
   local c i l p lp dip dp
   while :; do
     screen "端口中转"
-    row nftables "$(nft_state)"
-    row 转发 "$([ "$(ip_forward_get)" = 1 ] && echo 已开启 || echo 未开启)"
+    row "nftables" "$(nft_state)"
+    row "转发" "$([ "$(ip_forward_get)" = 1 ] && printf '%s已开启%s' "$G" "$N" || echo 未开启)"
     hr
     i=0
     while IFS= read -r l; do
@@ -1508,10 +1508,10 @@ menu_guard() {
   local c
   while :; do
     screen "防护与中转"
-    row 禁止大陆访问 "$(cn_label)"
-    row 禁止 BT/PT "$(bt_label)"
-    row 中转规则 "$(relay_count) 条"
-    row nftables "$(nft_state)"
+    row "禁止大陆访问" "$(cn_label)"
+    row "禁止 BT/PT" "$(bt_label)"
+    row "中转规则" "$(relay_count) 条"
+    row "nftables" "$(nft_state)"
     hr
     item 1 "禁止大陆访问"
     item 2 "禁止 BT/PT"
