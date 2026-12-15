@@ -284,13 +284,13 @@ command_args="run -c $CFG"
 command_user="$USR:$USR"
 command_background=true
 pidfile="/run/$SVC.pid"
-start_stop_daemon_args="--stdout /run/$SVC.log --stderr /run/$SVC.log"
+start_stop_daemon_args="--stdout $LOG_FILE --stderr $LOG_FILE"
 rc_ulimit="-n 1048576"
 
 start_pre() {
-	: > "/run/$SVC.log"
-	chown "$USR:$USR" "/run/$SVC.log" 2>/dev/null
-	chmod 600 "/run/$SVC.log"
+	: > "$LOG_FILE"
+	chown "$USR:$USR" "$LOG_FILE" 2>/dev/null
+	chmod 600 "$LOG_FILE"
 }
 
 depend() {
@@ -315,23 +315,15 @@ is_up() {
 # 实时日志 (Ctrl-C 返回)
 # systemd: journalctl -f · OpenRC: 前台运行，结束后恢复服务
 logs_live() {
-  if [ "$INIT" = systemd ]; then
-    dim "日志中，Ctrl-C 返回"
-    trap ':' INT
-    journalctl -u "$SVC" -n 20 -f --no-pager
-    trap on_int INT
-    return 0
-  fi
-  if ! grep -q "stdout /run/$SVC.log" /etc/init.d/$SVC 2>/dev/null; then
-    svc_write
-    is_up && reload
-  fi
-  touch "$LOG_FILE"
   dim "日志中，Ctrl-C 返回"
   trap ':' INT
-  tail -n 20 -f "$LOG_FILE"
+  if [ "$INIT" = systemd ]; then
+    journalctl -u "$SVC" -n 20 -f --no-pager
+  else
+    touch "$LOG_FILE"
+    tail -n 20 -f "$LOG_FILE"
+  fi
   trap on_int INT
-  return 0
 }
 
 # 按配置启停: reload [start|restart]
@@ -366,7 +358,7 @@ core_install() {
   tmp=$(mktemp -d)
   rel=$(curl -fsSL -m15 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/$tag" 2>/dev/null)
   for sfx in "${cands[@]}"; do
-    name=sing-box-${tag#v}-linux-$ARCH$sfx.tar.gz
+    want=; name=sing-box-${tag#v}-linux-$ARCH$sfx.tar.gz
     rm -rf "$tmp/x"; mkdir "$tmp/x"
     curl -fsSL -m300 -o "$tmp/s.tgz" "https://github.com/SagerNet/sing-box/releases/download/$tag/$name" 2>/dev/null || continue
     want=$(jq -r --arg n "$name" '.assets[]?|select(.name==$n)|.digest//empty' <<<"$rel" 2>/dev/null)
@@ -439,6 +431,7 @@ meta_edit() {
 meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
 meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
 meta_move() {   # meta_move 旧标签 新标签
+  [ "$1" != "$2" ] || return 0
   jq -e --arg t "$1" 'has($t)' "$META" >/dev/null 2>&1 || return 0
   jq --arg o "$1" --arg n "$2" 'if has($o) then .[$n]=.[$o] | del(.[$o]) else . end' "$META" >"$META.tmp" \
     && mv -f "$META.tmp" "$META"
@@ -676,14 +669,14 @@ set_listen() {
 # 出口: domain_resolver.strategy
 # prefer_ipv4 / prefer_ipv6 / ipv4_only / ipv6_only
 cur_egress() {
-  jq -r '[.outbounds[]|select(.tag=="direct")][0].domain_resolver.strategy // "default"
+  jq -r '[.outbounds[]|select(.tag=="direct")][0].domain_resolver.strategy // "prefer_ipv4"
     | if . == "prefer_ipv4" then "v4first" elif . == "prefer_ipv6" then "v6first"
-      elif . == "ipv4_only" then "v4only" elif . == "ipv6_only" then "v6only" else "default" end' "$CFG" 2>/dev/null
+      elif . == "ipv4_only" then "v4only" elif . == "ipv6_only" then "v6only" else "v4first" end' "$CFG" 2>/dev/null
 }
 egress_label() {
   case $1 in
     v4first) echo "IPv4 优先" ;; v6first) echo "IPv6 优先" ;;
-    v4only) echo "仅 IPv4" ;; v6only) echo "仅 IPv6" ;; *) echo "系统默认" ;;
+    v4only) echo "仅 IPv4" ;; v6only) echo "仅 IPv6" ;;
   esac
 }
 
@@ -755,7 +748,7 @@ menu_edit() {
             | (if ((.users? // null) != null) then .users |= map(if ((.name? // "") == $old) then .name=$new else . end) else . end)
           else . end)' "$CFG")
         cfg_commit "$new" || continue
-        meta_move "$tag" "$newtag"
+        [ "$newtag" != "$tag" ] && meta_move "$tag" "$newtag"
         tag=$newtag
         ok "端口已更新"
         reload
@@ -1271,7 +1264,7 @@ fetch_file() {   # fetch_file 文件 URL...
 cn_enabled() {
   jq -e '(.route.rules // []) | any((.rule_set // "") == "geoip-cn" and .action == "reject")' "$CFG" >/dev/null 2>&1
 }
-cn_label() { if cn_enabled; then echo "已启用"; else echo "已关闭"; fi; }
+cn_label() { if cn_enabled; then echo "已开启"; else echo "已关闭"; fi; }
 cn_set() {
   local on=$1 new
   if [ "$on" = 1 ]; then
@@ -1299,14 +1292,14 @@ cn_set() {
       )' "$CFG") || { err "配置生成失败"; return 1; }
   fi
   cfg_commit "$new" || return
-  if [ "$on" = 1 ]; then ok "已开启: 禁止中国大陆访问"; else ok "已关闭: 禁止中国大陆访问"; fi
+  if [ "$on" = 1 ]; then ok "已开启: 禁止大陆访问"; else ok "已关闭: 禁止大陆访问"; fi
   reload
 }
 
 bt_enabled() {
   jq -e '(.route.rules // []) | any(.protocol == "bittorrent" and .action == "reject")' "$CFG" >/dev/null 2>&1
 }
-bt_label() { if bt_enabled; then echo "已启用"; else echo "已关闭"; fi; }
+bt_label() { if bt_enabled; then echo "已开启"; else echo "已关闭"; fi; }
 bt_set() {
   local on=$1 new
   if [ "$on" = 1 ]; then
@@ -1320,7 +1313,7 @@ bt_set() {
       || { err "配置生成失败"; return 1; }
   fi
   cfg_commit "$new" || return
-  if [ "$on" = 1 ]; then ok "已开启: 禁 BT/PT"; else ok "已关闭: 禁 BT/PT"; fi
+  if [ "$on" = 1 ]; then ok "已开启: 禁止 BT/PT"; else ok "已关闭: 禁止 BT/PT"; fi
   reload
 }
 
