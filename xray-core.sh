@@ -27,9 +27,13 @@ ACME_HOME=$DIR/.acme
 MARK=$DIR/.created           # 脚本创建的用户/组标记
 RELAY_CONF=$DIR/relay.conf
 RELAY_NFT=$DIR/relay.nft
+RELAY_IPFWD=$DIR/relay.ipfwd
+NFT_MARK=$DIR/.nft-installed
 NFT_TABLE=xray_relay
 NFT_SVC=$SVC-relay
 GEOIP_FILE=$DIR/geoip.dat
+ACME_TAG=3.1.8
+ACME_SHA256=b605e8d65db2002d4c54d1f065d67c3317b7758cf1fe2ebb61bbefc5635d2c7b
 LOG_FILE=/run/$SVC.log
 
 PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
@@ -173,7 +177,6 @@ deps() {
 }
 
 # /proc 大小恒为 0，按内容判断
-has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
 # 公网 IP → IP4 / IP6
@@ -334,6 +337,7 @@ reload() {
   n=$(n_inb)
   [[ $n =~ ^[0-9]+$ ]] || { err "读取配置失败"; return 1; }
   if [ "$n" -eq 0 ]; then
+    if [ "${1:-}" = start ]; then err "暂无入站，无法启动"; return 1; fi
     svc stop
     inf "暂无入站"
     return 0
@@ -560,8 +564,10 @@ cert_acme() {
   fi
   if [ ! -x "$a" ]; then
     t=$(mktemp -d)
-    curl -fsSL -m60 https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh -o "$t/acme.sh" \
+    curl -fsSL -m60 "https://raw.githubusercontent.com/acmesh-official/acme.sh/$ACME_TAG/acme.sh" -o "$t/acme.sh" \
       || { err "下载 acme.sh 失败"; rm -rf "$t"; return 1; }
+    printf '%s  %s\n' "$ACME_SHA256" "$t/acme.sh" | sha256sum -c - >/dev/null 2>&1 \
+      || { err "acme.sh SHA256 校验失败"; rm -rf "$t"; return 1; }
     mkdir -p "$ACME_HOME"
     (cd "$t" && sh ./acme.sh --install --home "$ACME_HOME" --accountemail "$e" --noprofile >/dev/null 2>&1) \
       || { err "安装 acme.sh 失败"; rm -rf "$t"; return 1; }
@@ -656,14 +662,14 @@ cur_listen() {
   local m
   m=$(jq -r "$LMODE_DEF"'.inbounds[0] | if . == null then empty else lmode end' "$CFG" 2>/dev/null)
   [ -n "$m" ] || m=$(jq -r '._listen // empty' "$META" 2>/dev/null)
-  [ -n "$m" ] || { has_ipv6 && m=dual || m=v4; }
+  [ -n "$m" ] || { has_v6_global && m=dual || m=v4; }
   echo "$m"
 }
 listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈 (IPv4 + IPv6)" ;; esac; }
 
 set_listen() {
   local new
-  if [ "$1" != v4 ] && ! has_ipv6; then err "未启用 IPv6"; return 1; fi
+  if [ "$1" = v6 ] && ! has_v6_global; then err "未启用 IPv6"; return 1; fi
   prep_listen "$1" || return 1
   new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
@@ -706,7 +712,7 @@ menu_edit() {
   while :; do
     proto=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.protocol' "$CFG")
     port=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.port' "$CFG")
-    net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.method // .streamSettings.network // "")' "$CFG")
+    net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.network // "")' "$CFG")
     sec=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.security // "")' "$CFG")
     [ -n "$proto" ] && [ -n "$port" ] || { err "入站不存在"; return 1; }
 
@@ -888,12 +894,12 @@ add_vless() {
   id=$(cat /proc/sys/kernel/random/uuid)
   tag="vless-$net-$sec-$port"
 
-  # 字段: users / streamSettings.method / realitySettings.target
+  # 字段: users / streamSettings.network / realitySettings.target
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg id "$id" --arg flow "$flow" \
         --arg dec "$dec" --arg net "$net" --argjson sn "$SNIFF" '
     {tag:$tag, port:$port, protocol:"vless",
      settings:{users:[({id:$id,email:$tag} + (if $flow!="" then {flow:$flow} else {} end))], decryption:$dec},
-     streamSettings:{method:$net}, sniffing:$sn}')
+     streamSettings:{network:$net}, sniffing:$sn}')
   [ "$net" = xhttp ] && ib=$(jq -c --arg p "$path" '.streamSettings.xhttpSettings={path:$p,mode:"auto"}' <<<"$ib")
 
   case $sec in
@@ -903,7 +909,7 @@ add_vless() {
         | .streamSettings.realitySettings={target:$t,serverNames:[$s],privateKey:$k,shortIds:[$i]}' <<<"$ib")
       m=$(jq -nc --arg p "$RPUB" '{pbk:$p}') ;;
     tls)
-      ib=$(jq -c --argjson t "$(tls_json '["h2","http/1.1"]' 1.2)" \
+      ib=$(jq -c --argjson t "$(tls_json '["h2","http/1.1"]' "$([ "$net" = raw ] && echo 1.3 || echo 1.2)")" \
         '.streamSettings.security="tls" | .streamSettings.tlsSettings=$t' <<<"$ib")
       m=$(host_meta) ;;
     enc)
@@ -939,7 +945,7 @@ add_hy2() {
         --argjson tls "$(tls_json '["h3"]' 1.3)" --argjson sn "$SNIFF" '
     {tag:$tag, port:$port, protocol:"hysteria",
      settings:{version:2,users:[{auth:$a,email:$tag}]},
-     streamSettings:{method:"hysteria",security:"tls",tlsSettings:$tls,
+     streamSettings:{network:"hysteria",security:"tls",tlsSettings:$tls,
                      hysteriaSettings:{version:2}},
      sniffing:$sn}')
   commit_inbound "$tag" "$ib" "$(host_meta)"
@@ -965,7 +971,7 @@ link_of() {   # link_of 标签 主机 [备注后缀]
     | $i.streamSettings as $s | $i.settings.users[0] as $u
     | [ $i.protocol, ($i.port|tostring),
         ($u.id // $u.auth // ""), ($u.flow // ""),
-        ($s.security // "none"), ($s.method // ""), ($s.xhttpSettings.path // ""),
+        ($s.security // "none"), ($s.network // ""), ($s.xhttpSettings.path // ""),
         ($s.realitySettings.serverNames[0] // $x.host // ""), ($s.realitySettings.shortIds[0] // ""),
         ($x.pbk // ""), ($x.enc // "none"),
         ($i.settings.method // ""), ($i.settings.password // "") ] | .[]' "$CFG" "$META")
@@ -1004,7 +1010,7 @@ show_link() {
   IFS=$'\t' read -r mode desc port mh < <(jq -rs --arg t "$tag" "$LMODE_DEF"'(.[1][$t].host // "") as $h | .[0].inbounds[]|select(.tag==$t)|
     [ lmode,
       (if .protocol=="vless" then
-         "VLESS · \(.streamSettings.method|ascii_upcase) · " +
+         "VLESS · \((.streamSettings.network // "")|ascii_upcase) · " +
          (if (.streamSettings.security//"none")=="none" then "ENCRYPTION" else (.streamSettings.security|ascii_upcase) end)
        elif .protocol=="shadowsocks" then "Shadowsocks · " + .settings.method
        else "Hysteria2" end),
@@ -1146,16 +1152,20 @@ acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 
 # 彻底卸载并逐项检查
 menu_uninstall() {
-  local rmuser=0 rmgroup=0 left=0 p rest
+  local rmuser=0 rmgroup=0 rmnft=0 left=0 p rest
   screen "卸载脚本"
   yn "确认卸载并删除全部数据?" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
   fi
+  [ -f "$NFT_MARK" ] && rmnft=1
   svc stop
   relay_remove
-  rm -f /etc/sysctl.d/99-$SVC-relay.conf /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE"
+  rm -f /run/$SVC.pid "$LOG_FILE"
+  if [ $rmnft = 1 ]; then
+    nft_pkg_remove || warn "卸载 nftables 失败"
+  fi
   # ACME 清理
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
   if acme_cron; then
@@ -1164,21 +1174,17 @@ menu_uninstall() {
   fi
   # 服务与运行文件
   if [ "$INIT" = systemd ]; then
-    systemctl disable --now $SVC >/dev/null 2>&1
     systemctl disable $SVC >/dev/null 2>&1
   else
-    rc-service $SVC stop >/dev/null 2>&1
     rc-update del $SVC default >/dev/null 2>&1
   fi
-  rm -f /etc/systemd/system/$SVC.service /etc/init.d/$SVC \
-    /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC \
-    /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE"
+  rm -f /etc/systemd/system/$SVC.service /etc/init.d/$SVC
   if [ "$INIT" = systemd ]; then
     systemctl daemon-reload
     systemctl reset-failed $SVC $NFT_SVC >/dev/null 2>&1
   fi
   # 数据目录
-  rm -rf "$DIR" "$ACME_HOME"
+  rm -rf "$DIR"
   # 用户/组 (仅脚本创建的)
   if [ $rmuser = 1 ]; then
     pkill -u "$USR" >/dev/null 2>&1
@@ -1196,6 +1202,7 @@ menu_uninstall() {
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组 $USR"; left=1; fi
+  if [ $rmnft = 1 ] && nft_present; then warn "残留 nftables"; left=1; fi
   if acme_cron; then warn "残留定时任务"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; fi
   exit 0
@@ -1208,6 +1215,18 @@ nft_install() {
   dim "安装 nftables…"
   pkg nftables || { err "安装 nftables 失败"; return 1; }
   nft_present || { err "未找到 nft"; return 1; }
+  touch "$NFT_MARK"
+}
+
+nft_pkg_remove() {
+  nft_present || return 0
+  dim "卸载 nftables…"
+  if [ "$PM" = apt ]; then
+    apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
+  else
+    apk del nftables >/dev/null 2>&1
+  fi
+  ! nft_present
 }
 nft_state() {
   if ! nft_present; then echo "未安装"
@@ -1358,7 +1377,11 @@ relay_remove() {
   rm -f /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC /run/$NFT_SVC.pid
   [ "$INIT" = systemd ] && systemctl daemon-reload
   nft_present && nft delete table ip "$NFT_TABLE" 2>/dev/null
-  rm -f "$RELAY_NFT"
+  rm -f "$RELAY_NFT" /etc/sysctl.d/99-$SVC-relay.conf
+  if [ -f "$RELAY_IPFWD" ]; then
+    [ "$(cat "$RELAY_IPFWD" 2>/dev/null)" = 0 ] && echo 0 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+    rm -f "$RELAY_IPFWD"
+  fi
   return 0
 }
 
@@ -1368,6 +1391,7 @@ relay_apply_rules() {
   mapfile -t arr < <(relay_lines)
   if [ ${#arr[@]} -eq 0 ]; then relay_remove; return 0; fi
   nft_present || { err "未安装 nftables"; return 1; }
+  [ -f "$RELAY_IPFWD" ] || printf '%s\n' "$(ip_forward_get)" > "$RELAY_IPFWD"
   ip_forward_on || warn "无法开启 IPv4 转发"
   mkdir -p /etc/sysctl.d
   printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-$SVC-relay.conf 2>/dev/null
@@ -1431,8 +1455,10 @@ relay_del() {
   mapfile -t arr < <(relay_lines)
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
   ask c "删除序号 ${D}(0 返回)${N}" 0
-  [ "$c" = 0 ] && return
-  if ! [[ $c =~ ^[0-9]+$ ]] || [ "$c" -lt 1 ] || [ "$c" -gt "${#arr[@]}" ]; then
+  [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
+  c=$((10#$c))
+  [ "$c" -eq 0 ] && return
+  if [ "$c" -lt 1 ] || [ "$c" -gt "${#arr[@]}" ]; then
     err "序号无效"; return 1
   fi
   out=()
@@ -1457,17 +1483,10 @@ nft_uninstall() {
   yn "确认卸载 nftables? 将清除本脚本中转规则与服务" n || return
   relay_remove
   : > "$RELAY_CONF"
-  rm -f /etc/sysctl.d/99-$SVC-relay.conf /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC /run/$NFT_SVC.pid
-  [ "$INIT" = systemd ] && systemctl daemon-reload
   if [ $had = 1 ]; then
-    dim "卸载 nftables…"
-    if [ "$PM" = apt ]; then
-      apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
-    else
-      apk del nftables >/dev/null 2>&1
-    fi
+    nft_pkg_remove || { err "卸载 nftables 失败"; return 1; }
   fi
-  if nft_present; then err "卸载 nftables 失败"; return 1; fi
+  rm -f "$NFT_MARK"
   if [ $had = 0 ]; then ok "nftables 未安装，已清理相关配置"; else ok "已卸载 nftables"; fi
 }
 
@@ -1515,7 +1534,7 @@ menu_guard() {
     hr
     item 1 "禁止大陆访问"
     item 2 "禁止 BT/PT"
-    item 3 "端口中转 (nftables)"
+    item 3 "端口中转"
     sel c
     case $c in
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
@@ -1575,7 +1594,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_ipv6; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
