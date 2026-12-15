@@ -25,6 +25,11 @@ META=$DIR/meta.json          # 分享链接附加信息
 CERTS=$DIR/certs
 ACME_HOME=$DIR/.acme
 MARK=$DIR/.created           # 脚本创建的用户/组标记
+RELAY_CONF=$DIR/relay.conf
+RELAY_NFT=$DIR/relay.nft
+NFT_TABLE=xray_relay
+NFT_SVC=$SVC-relay
+GEOIP_FILE=$DIR/geoip.dat
 
 PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
 CERT_DOMAIN=; RPRIV=; RPUB=; DEC=; ENC=
@@ -407,9 +412,12 @@ cfg_commit() {
     rm -f "$t"; return 1
   fi
   mv -f "$t" "$CFG"; fix_perms
+  return 0
 }
 
-meta_edit() { jq "$@" "$META" >"$META.tmp" && mv -f "$META.tmp" "$META"; }
+meta_edit() {
+  if jq "$@" "$META" >"$META.tmp"; then mv -f "$META.tmp" "$META"; else rm -f "$META.tmp"; return 1; fi
+}
 meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
 meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
 host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }   # 域名元数据
@@ -435,6 +443,9 @@ port_busy() {
     fi
   done < <(jq -r --argjson p "$p" '.inbounds[]|select(.port==$p)|
            if .protocol=="hysteria" then "udp" elif .protocol=="shadowsocks" then "both" else "tcp" end' "$CFG")
+  if [ -f "$RELAY_CONF" ] && awk -v p="$p" -v k="$k" '$2==p && ($1==k || $1=="both" || k=="both"){f=1} END{exit !f}' "$RELAY_CONF"; then
+    [ -n "$q" ] || bad "端口 $p 已被中转使用"; return 0
+  fi
   if [ "$k" != udp ] && port_used "$p" tcp; then [ -n "$q" ] || bad "TCP $p 已占用"; return 0; fi
   if [ "$k" != tcp ] && port_used "$p" udp; then [ -n "$q" ] || bad "UDP $p 已占用"; return 0; fi
   return 1
@@ -1005,6 +1016,8 @@ menu_uninstall() {
     grep -qx group "$MARK" && rmgroup=1
   fi
   svc stop
+  relay_remove
+  rm -f /etc/sysctl.d/99-$SVC-relay.conf
   # ACME 清理
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
   if acme_cron; then crontab -l 2>/dev/null | grep -vF "$ACME_HOME" | crontab -; fi
@@ -1027,7 +1040,7 @@ menu_uninstall() {
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   # 检查
-  for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC; do
+  for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC; do
     [ -e "$p" ] && { warn "残留 $p"; left=1; }
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
@@ -1035,6 +1048,380 @@ menu_uninstall() {
   if acme_cron; then warn "残留定时任务"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; fi
   exit 0
+}
+
+# ── 防护与中转 ──
+nft_present() { command -v nft >/dev/null 2>&1; }
+nft_install() {
+  nft_present && return 0
+  dim "安装 nftables…"
+  pkg nftables || { err "安装 nftables 失败"; return 1; }
+  nft_present || { err "未找到 nft"; return 1; }
+}
+nft_state() {
+  if ! nft_present; then echo "未安装"
+  elif nft list table ip "$NFT_TABLE" >/dev/null 2>&1; then echo "规则已加载"
+  else echo "已安装 · 无规则"; fi
+}
+
+fetch_file() {   # fetch_file 文件 URL...
+  local f=$1 t=$1.tmp u
+  shift
+  for u; do
+    if curl -fsSL -m300 "$u" -o "$t" 2>/dev/null && [ -s "$t" ] && mv -f "$t" "$f"; then return 0; fi
+  done
+  rm -f "$t"; return 1
+}
+
+cn_enabled() {
+  jq -e '(.routing.rules // []) | any((.source // []) | index("geoip:cn"))' "$CFG" >/dev/null 2>&1
+}
+cn_label() { if cn_enabled; then echo "已启用"; else echo "已关闭"; fi; }
+cn_set() {
+  local on=$1 new
+  if [ "$on" = 1 ]; then
+    [ -s "$GEOIP_FILE" ] || {
+      dim "下载 geoip.dat…"
+      fetch_file "$GEOIP_FILE" \
+        https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat \
+        https://github.com/v2fly/geoip/releases/latest/download/geoip.dat \
+        || { err "下载 geoip 数据库失败"; return 1; }
+      chmod 644 "$GEOIP_FILE"
+    }
+    new=$(jq '
+      .outbounds |= (if any(.[]; .tag=="block") then . else . + [{tag:"block",protocol:"blackhole"}] end)
+      | .routing.rules = ([{"type":"field","source":["geoip:cn"],"outboundTag":"block"}]
+          + ((.routing.rules // []) | map(select(((.source // []) | index("geoip:cn")) | not))))' "$CFG") \
+      || { err "配置生成失败"; return 1; }
+  else
+    new=$(jq '
+      if .routing then
+        .routing.rules = ((.routing.rules // []) | map(select(((.source // []) | index("geoip:cn")) | not)))
+        | (if (.routing.rules | length) == 0 then del(.routing.rules) else . end)
+        | (if (.routing | length) == 0 then del(.routing) else . end)
+      else . end
+      | if ((.routing.rules // []) | any(.outboundTag == "block")) then . else .outbounds |= map(select(.tag != "block")) end' "$CFG") \
+      || { err "配置生成失败"; return 1; }
+  fi
+  cfg_commit "$new" || return
+  if [ "$on" = 1 ]; then ok "已开启: 禁止中国大陆访问"; else ok "已关闭: 禁止中国大陆访问"; fi
+  reload
+}
+
+bt_enabled() {
+  jq -e '(.routing.rules // []) | any((.protocol // []) | index("bittorrent"))' "$CFG" >/dev/null 2>&1
+}
+bt_label() { if bt_enabled; then echo "已启用"; else echo "已关闭"; fi; }
+bt_set() {
+  local on=$1 new
+  if [ "$on" = 1 ]; then
+    new=$(jq '
+      .outbounds |= (if any(.[]; .tag=="block") then . else . + [{tag:"block",protocol:"blackhole"}] end)
+      | .routing.rules = ([{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]
+          + ((.routing.rules // []) | map(select((((.protocol // []) | index("bittorrent")) and .outboundTag=="block") | not))))' "$CFG") \
+      || { err "配置生成失败"; return 1; }
+  else
+    new=$(jq '
+      if .routing then
+        .routing.rules = ((.routing.rules // []) | map(select((((.protocol // []) | index("bittorrent")) and .outboundTag=="block") | not)))
+        | (if (.routing.rules | length) == 0 then del(.routing.rules) else . end)
+        | (if (.routing | length) == 0 then del(.routing) else . end)
+      else . end
+      | if ((.routing.rules // []) | any(.outboundTag == "block")) then . else .outbounds |= map(select(.tag != "block")) end' "$CFG") \
+      || { err "配置生成失败"; return 1; }
+  fi
+  cfg_commit "$new" || return
+  if [ "$on" = 1 ]; then ok "已开启: 禁 BT/PT"; else ok "已关闭: 禁 BT/PT"; fi
+  reload
+}
+
+# ── nftables 中转 ──
+ip_forward_get() { cat /proc/sys/net/ipv4/ip_forward 2>/dev/null; }
+ip_forward_on() {
+  [ "$(ip_forward_get)" = 1 ] && return 0
+  command -v sysctl >/dev/null 2>&1 && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+  [ "$(ip_forward_get)" = 1 ] || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+  [ "$(ip_forward_get)" = 1 ]
+}
+
+relay_lines() { [ -f "$RELAY_CONF" ] && awk 'NF==4' "$RELAY_CONF"; }
+relay_count() { relay_lines | wc -l | tr -d ' '; }
+valid_ipv4() {
+  local IFS=. o
+  [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
+}
+
+relay_svc_write() {
+  local nb; nb=$(command -v nft)
+  if [ "$INIT" = systemd ]; then
+    cat >/etc/systemd/system/$NFT_SVC.service <<EOF
+[Unit]
+Description=$SVC nftables relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward'
+ExecStartPre=-$nb delete table ip $NFT_TABLE
+ExecStart=$nb -f $RELAY_NFT
+ExecStop=-$nb delete table ip $NFT_TABLE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable $NFT_SVC >/dev/null 2>&1
+    systemctl restart $NFT_SVC >/dev/null 2>&1
+  else
+    cat >/etc/init.d/$NFT_SVC <<EOF
+#!/sbin/openrc-run
+description="$SVC nftables relay"
+start() {
+  ebegin "Loading $SVC relay"
+  echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+  $nb delete table ip $NFT_TABLE 2>/dev/null
+  $nb -f $RELAY_NFT
+  eend \$?
+}
+stop() {
+  $nb delete table ip $NFT_TABLE 2>/dev/null
+  eend 0
+}
+EOF
+    chmod 755 /etc/init.d/$NFT_SVC
+    rc-update add $NFT_SVC default >/dev/null 2>&1
+    rc-service $NFT_SVC restart >/dev/null 2>&1
+  fi
+}
+
+relay_remove() {
+  if [ "$INIT" = systemd ]; then
+    systemctl disable --now $NFT_SVC >/dev/null 2>&1
+    rm -f /etc/systemd/system/$NFT_SVC.service
+    systemctl daemon-reload
+  else
+    rc-service $NFT_SVC stop >/dev/null 2>&1
+    rc-update del $NFT_SVC default >/dev/null 2>&1
+    rm -f /etc/init.d/$NFT_SVC
+  fi
+  nft_present && nft delete table ip "$NFT_TABLE" 2>/dev/null
+  rm -f "$RELAY_NFT"
+  return 0
+}
+
+relay_apply_rules() {
+  local tmp=$RELAY_NFT.tmp line p lp dip dp
+  local -a arr
+  mapfile -t arr < <(relay_lines)
+  if [ ${#arr[@]} -eq 0 ]; then relay_remove; return 0; fi
+  nft_present || { err "未安装 nftables"; return 1; }
+  ip_forward_on || warn "无法开启 IPv4 转发"
+  mkdir -p /etc/sysctl.d
+  printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-$SVC-relay.conf 2>/dev/null
+  {
+    echo "table ip $NFT_TABLE {"
+    echo "  chain prerouting {"
+    echo "    type nat hook prerouting priority -100; policy accept;"
+    for line in "${arr[@]}"; do
+      read -r p lp dip dp <<<"$line"
+      case $p in
+        tcp)  echo "    tcp dport $lp dnat to $dip:$dp" ;;
+        udp)  echo "    udp dport $lp dnat to $dip:$dp" ;;
+        both) echo "    tcp dport $lp dnat to $dip:$dp"
+              echo "    udp dport $lp dnat to $dip:$dp" ;;
+      esac
+    done
+    echo "  }"
+    echo "  chain postrouting {"
+    echo "    type nat hook postrouting priority 100; policy accept;"
+    echo "    ct status dnat masquerade"
+    echo "  }"
+    echo "}"
+  } > "$tmp"
+  nft -c -f "$tmp" >/dev/null 2>&1 || { err "nft 规则无效"; rm -f "$tmp"; return 1; }
+  nft delete table ip "$NFT_TABLE" 2>/dev/null
+  nft -f "$tmp" 2>/dev/null || { err "nft 规则加载失败"; rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$RELAY_NFT"
+  relay_svc_write
+}
+
+relay_add() {
+  local t kind lp dip dp
+  nft_install || return 1
+  choose t "协议" "TCP+UDP" "TCP" "UDP" || return
+  case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
+  ask_port lp "$kind" 10000 || return
+  while :; do
+    ask dip "目标 IP ${D}(0 返回)${N}" ""
+    [ "$dip" = 0 ] && return
+    valid_ipv4 "$dip" && break
+    bad "IPv4 无效"
+  done
+  while :; do
+    ask dp "目标端口 ${D}(0 返回)${N}" ""
+    [ "$dp" = 0 ] && return
+    if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
+    bad "端口 1-65535"
+  done
+  dp=$((10#$dp))
+  printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
+  if ! relay_apply_rules; then
+    sed -i '$d' "$RELAY_CONF"
+    return 1
+  fi
+  ok "已添加: $lp/$kind → $dip:$dp"
+}
+
+relay_del() {
+  local c idx line
+  local -a arr out
+  mapfile -t arr < <(relay_lines)
+  [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
+  ask c "删除序号 ${D}(0 返回)${N}" 0
+  [ "$c" = 0 ] && return
+  if ! [[ $c =~ ^[0-9]+$ ]] || [ "$c" -lt 1 ] || [ "$c" -gt "${#arr[@]}" ]; then
+    err "序号无效"; return 1
+  fi
+  out=()
+  for idx in "${!arr[@]}"; do
+    [ "$idx" -eq "$((c - 1))" ] || out+=("${arr[$idx]}")
+  done
+  if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" > "$RELAY_CONF"; else : > "$RELAY_CONF"; fi
+  relay_apply_rules || return 1
+  ok "已删除"
+}
+
+relay_clear() {
+  yn "确认清除全部中转规则?" n || return
+  : > "$RELAY_CONF"
+  relay_apply_rules
+  ok "已清除"
+}
+
+menu_relay() {
+  local c i l p lp dip dp
+  while :; do
+    screen "中转服务"
+    row nftables "$(nft_state)"
+    row 转发 "$([ "$(ip_forward_get)" = 1 ] && echo 已开启 || echo 未开启)"
+    hr
+    i=0
+    while IFS= read -r l; do
+      i=$((i+1)); read -r p lp dip dp <<<"$l"
+      row "$i" "$lp/$p → $dip:$dp"
+    done < <(relay_lines)
+    [ $i -gt 0 ] || dim "暂无规则"
+    hr
+    item 1 "添加中转"
+    item 2 "删除中转"
+    item 3 "重载规则"
+    item 4 "清除规则"
+    sel c
+    case $c in
+      1) relay_add ;;
+      2) relay_del ;;
+      3) relay_apply_rules && ok "规则已重载" ;;
+      4) relay_clear ;;
+      0) return ;;
+      *) err "无效" ;;
+    esac
+  done
+}
+
+menu_guard() {
+  local c
+  while :; do
+    screen "安全与中转"
+    row 禁止大陆访问 "$(cn_label)"
+    row 禁BT/PT "$(bt_label)"
+    row 中转规则 "$(relay_count) 条"
+    row nftables "$(nft_state)"
+    hr
+    item 1 "禁止中国大陆访问"
+    item 2 "禁 BT/PT"
+    item 3 "中转服务 (nftables)"
+    sel c
+    case $c in
+      1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
+      2) if bt_enabled; then bt_set 0; else bt_set 1; fi ;;
+      3) menu_relay ;;
+      0) return ;;
+      *) err "无效" ;;
+    esac
+  done
+}
+
+# ── 送中检测 ──
+CN_UA_CHROME='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+CN_UA_IPHONE='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+
+curl_err_text() {
+  case $1 in
+    5) echo 代理错误 ;; 6) echo DNS 解析失败 ;; 7) echo 无法连接 ;; 28) echo 连接超时 ;;
+    35) echo TLS 握手失败 ;; 52) echo 空响应 ;; 56) echo 连接被重置 ;; 60) echo 证书校验失败 ;;
+    *) echo "curl 错误 $1" ;;
+  esac
+}
+
+# 抓取出口判定码 → CN_CODE / CN_REASON
+cn_fetch() {   # cn_fetch -4|-6 google|meta
+  local fam=$1 kind=$2 url resp rc http re ua
+  if [ "$kind" = google ]; then
+    ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
+    set -- https://www.youtube.com/premium https://www.youtube.com/
+  else
+    ua=$CN_UA_IPHONE; re='"country_code":"[A-Z]{2}"'
+    set -- https://www.instagram.com/accounts/signup/phone/ https://www.instagram.com/
+  fi
+  CN_CODE=; CN_REASON=
+  for url; do
+    resp=$(curl -sL --compressed "$fam" --connect-timeout 6 -m 12 -A "$ua" \
+      -w '\n__HTTP__%{http_code}' "$url" 2>/dev/null)
+    rc=$?
+    if [ "$rc" != 0 ]; then CN_REASON=$(curl_err_text "$rc"); continue; fi
+    http=${resp##*__HTTP__}
+    CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
+    if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
+    CN_REASON="页面无判定字段 (HTTP $http)"
+  done
+  CN_CODE=
+  return 1
+}
+
+cn_row() {   # 名称 判定码 失败原因
+  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
+  else ok "$1: 正常 · $2"; fi
+}
+
+menu_check() {
+  local t fam g gr m mr
+  screen "送中检测"
+  choose t "检测出口" "IPv4" "IPv6" || return
+  [ "$t" = 1 ] && fam=-4 || fam=-6
+  if [ "$fam" = -6 ] && ! has_ipv6; then err "未启用 IPv6"; return; fi
+  dim "检测中…"
+  cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
+  cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
+  cn_row "Google / YouTube" "$g" "$gr"
+  cn_row "Meta / Instagram" "$m" "$mr"
+  rule
+  if [ "$g" = CN ] || [ "$m" = CN ]; then
+    local s=
+    [ "$g" = CN ] && s="Google 送中"
+    [ "$m" = CN ] && s="${s:+$s · }Meta 送中"
+    if [ -z "$g" ] || [ -z "$m" ]; then s+=" · 另一项获取失败"; fi
+    err "结论: $s"
+    [ "$g" = CN ] && inf "Google 送中: YouTube 无广告，但 Gemini/AI Studio 不可用，Google Voice/Play 易风控"
+    [ "$m" = CN ] && inf "Meta 送中: IG 音乐受限、登录验证码频繁、广告账户易封"
+  elif [ -z "$g" ] || [ -z "$m" ]; then
+    warn "结论: 部分检测失败（网络不通或页面结构变化）"
+  else
+    ok "结论: Google 与 Meta 均未送中"
+  fi
 }
 
 # ── 主菜单 ──
@@ -1058,7 +1445,9 @@ menu_main() {
     item 5 "证书管理"
     item 6 "服务控制"
     item 7 "更新内核"
-    item 8 "卸载程序" "$R"
+    item 8 "送中检测"
+    item 9 "安全与中转"
+    item 10 "卸载程序" "$R"
     hr
     sel c 退出脚本
     case $c in
@@ -1069,7 +1458,9 @@ menu_main() {
       5) menu_cert ;;
       6) menu_svc ;;
       7) menu_update; pause ;;
-      8) menu_uninstall ;;
+      8) menu_check; pause ;;
+      9) menu_guard ;;
+      10) menu_uninstall ;;
       0) exit 0 ;;
       *) err "无效" ;;
     esac
