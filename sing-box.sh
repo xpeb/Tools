@@ -30,6 +30,7 @@ RELAY_NFT=$DIR/relay.nft
 NFT_TABLE=singbox_relay
 NFT_SVC=$SVC-relay
 GEO_SRS=$DIR/geoip-cn.srs
+LOG_FILE=/run/$SVC.log
 
 PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
 CERT_DOMAIN=; RPRIV=; RPUB=
@@ -283,7 +284,14 @@ command_args="run -c $CFG"
 command_user="$USR:$USR"
 command_background=true
 pidfile="/run/$SVC.pid"
+start_stop_daemon_args="--stdout /run/$SVC.log --stderr /run/$SVC.log"
 rc_ulimit="-n 1048576"
+
+start_pre() {
+	: > "/run/$SVC.log"
+	chown "$USR:$USR" "/run/$SVC.log" 2>/dev/null
+	chmod 600 "/run/$SVC.log"
+}
 
 depend() {
 	need net
@@ -310,20 +318,20 @@ logs_live() {
   if [ "$INIT" = systemd ]; then
     dim "日志中，Ctrl-C 返回"
     trap ':' INT
-    journalctl -u "$SVC" -f --no-pager
+    journalctl -u "$SVC" -n 20 -f --no-pager
     trap on_int INT
     return 0
   fi
-  dim "Alpine 无日志文件，查看期间服务暂停"
-  yn "继续?" y || return 0
-  svc stop
-  dim "日志中，Ctrl-C 结束并恢复服务"
+  if ! grep -q "stdout /run/$SVC.log" /etc/init.d/$SVC 2>/dev/null; then
+    svc_write
+    is_up && reload
+  fi
+  touch "$LOG_FILE"
+  dim "日志中，Ctrl-C 返回"
   trap ':' INT
-  su -s /bin/sh "$USR" -c "exec $BIN run -c $CFG"
+  tail -n 20 -f "$LOG_FILE"
   trap on_int INT
-  pkill -u "$USR" >/dev/null 2>&1     # 清理残留前台进程
-  echo
-  reload
+  return 0
 }
 
 # 按配置启停: reload [start|restart]
@@ -430,6 +438,11 @@ meta_edit() {
 }
 meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
 meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
+meta_move() {   # meta_move 旧标签 新标签
+  jq -e --arg t "$1" 'has($t)' "$META" >/dev/null 2>&1 || return 0
+  jq --arg o "$1" --arg n "$2" 'if has($o) then .[$n]=.[$o] | del(.[$o]) else . end' "$META" >"$META.tmp" \
+    && mv -f "$META.tmp" "$META"
+}
 host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }   # 域名元数据
 
 # ── 端口 ──
@@ -474,6 +487,21 @@ ask_port() {
     fi
     p=$((10#$p))
     port_busy "$p" "$2" && continue
+    printf -v "$1" '%s' "$p"; return 0
+  done
+}
+
+ask_new_port() {   # ask_new_port 变量 kind 旧端口
+  local p=$3 d=$3 k=$2 lbl
+  case $k in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
+  while :; do
+    ask p "端口 ${D}(${lbl}，当前 $d，0 返回)${N}" "$d"
+    [ "$p" = 0 ] && return 1
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
+      bad "端口 1-65535"; continue
+    fi
+    p=$((10#$p))
+    if [ "$p" != "$d" ] && port_busy "$p" "$k"; then continue; fi
     printf -v "$1" '%s' "$p"; return 0
   done
 }
@@ -667,6 +695,144 @@ set_egress() {
   cfg_commit "$new" || return 0
   ok "出口: $(egress_label "$1")"
   reload
+}
+
+menu_edit() {
+  local tag proto port net sec cur d path gsvc new newtag newport id pw f edited=0 portk method n
+  local -a opts acts
+  screen "修改入站"
+  pick_tag || return
+  tag=$PICKED
+  while :; do
+    proto=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.type' "$CFG")
+    port=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.listen_port' "$CFG")
+    net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.transport.type // (if .type=="vless" then "tcp" else "" end))' "$CFG")
+    sec=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(if .tls.reality.enabled==true then "reality" elif .tls.enabled==true then "tls" else "" end)' "$CFG" 2>/dev/null)
+    [ -n "$proto" ] && [ -n "$port" ] || { err "入站不存在"; return 1; }
+
+    opts=("修改端口"); acts=(port)
+    case $proto in
+      vless)
+        [ "$net" = ws ] && { opts+=("修改 WebSocket 路径"); acts+=(path); }
+        [ "$net" = grpc ] && { opts+=("修改 gRPC 服务名"); acts+=(gsvc); }
+        [ "$sec" = reality ] && { opts+=("修改伪装域名"); acts+=(sni); }
+        [ "$sec" = tls ] && { opts+=("更换证书"); acts+=(cert); }
+        opts+=("重置 UUID"); acts+=(uuid)
+        ;;
+      shadowsocks) opts+=("重置密码"); acts+=(pw) ;;
+      hysteria2|anytls)
+        opts+=("更换证书"); acts+=(cert)
+        opts+=("重置密码"); acts+=(pw)
+        ;;
+      snell) opts+=("重置 PSK"); acts+=(pw) ;;
+    esac
+
+    screen "修改入站"
+    row 标签 "$tag"
+    row 端口 "$port"
+    case $proto in
+      vless) row 类型 "VLESS / $net${sec:+ / $sec}" ;;
+      shadowsocks) row 类型 "Shadowsocks" ;;
+      hysteria2) row 类型 "Hysteria2 / TLS" ;;
+      anytls) row 类型 "AnyTLS / TLS" ;;
+      snell) row 类型 "Snell" ;;
+    esac
+    hr
+    choose f "修改项目" "${opts[@]}" || break
+    case ${acts[$((f-1))]} in
+      port)
+        case $proto in hysteria2) portk=udp ;; shadowsocks) portk=both ;; *) portk=tcp ;; esac
+        ask_new_port newport "$portk" "$port" || continue
+        [ "$newport" = "$port" ] && { inf "端口未变化"; continue; }
+        newtag=$tag
+        [[ $tag == *-$port ]] && newtag="${tag%-$port}-$newport"
+        if [ "$newtag" != "$tag" ] && jq -e --arg t "$newtag" '.inbounds|any(.tag==$t)' "$CFG" >/dev/null 2>&1; then
+          err "标签 $newtag 已存在"; continue
+        fi
+        new=$(jq --arg old "$tag" --arg new "$newtag" --argjson np "$newport" '
+          .inbounds |= map(if .tag==$old then
+            .tag=$new | .listen_port=$np
+            | (if ((.users? // null) != null) then .users |= map(if ((.name? // "") == $old) then .name=$new else . end) else . end)
+          else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        meta_move "$tag" "$newtag"
+        tag=$newtag
+        ok "端口已更新"
+        reload
+        ;;
+      path)
+        cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.transport.path // ""' "$CFG")
+        ask path "WebSocket 路径 ${D}(当前 $cur，0 返回)${N}" "$cur"
+        [ "$path" = 0 ] && continue
+        [[ $path == /* ]] || path=/$path
+        [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; continue; }
+        new=$(jq --arg t "$tag" --arg p "$path" '.inbounds |= map(if .tag==$t then .transport.path=$p else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        ok "路径已更新"
+        reload
+        ;;
+      gsvc)
+        cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.transport.service_name // ""' "$CFG")
+        ask gsvc "gRPC 服务名 ${D}(当前 $cur，0 返回)${N}" "$cur"
+        [ "$gsvc" = 0 ] && continue
+        [[ $gsvc =~ ^[A-Za-z0-9_-]+$ ]] || { err "服务名含非法字符"; continue; }
+        new=$(jq --arg t "$tag" --arg s "$gsvc" '.inbounds |= map(if .tag==$t then .transport.service_name=$s else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        ok "服务名已更新"
+        reload
+        ;;
+      sni)
+        cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.tls.server_name // ""' "$CFG")
+        ask d "伪装域名 ${D}(当前 $cur，0 返回)${N}" "$cur"
+        [ "$d" = 0 ] && continue
+        d=${d#*://}; d=${d%%/*}; d=${d%%:*}
+        valid_name "$d" || { err "域名无效"; continue; }
+        new=$(jq --arg t "$tag" --arg d "$d" '.inbounds |= map(if .tag==$t then .tls.server_name=$d | .tls.reality.handshake.server=$d else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        ok "伪装域名已更新"
+        reload
+        ;;
+      cert)
+        pick_cert || continue
+        new=$(jq --arg t "$tag" --arg d "$CERT_DOMAIN" --arg c "$CERTS/$CERT_DOMAIN.crt" --arg k "$CERTS/$CERT_DOMAIN.key" '
+          .inbounds |= map(if .tag==$t then .tls.server_name=$d | .tls.certificate_path=$c | .tls.key_path=$k else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        meta_set "$tag" "$(host_meta)"
+        ok "证书已更换"
+        reload
+        ;;
+      uuid)
+        id=$(cat /proc/sys/kernel/random/uuid)
+        new=$(jq --arg t "$tag" --arg v "$id" '.inbounds |= map(if .tag==$t then .users[0].uuid=$v else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        ok "UUID 已重置"
+        reload
+        ;;
+      pw)
+        case $proto in
+          shadowsocks)
+            method=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.method' "$CFG")
+            case $method in *aes-128*) n=16 ;; *) n=32 ;; esac
+            pw=$(openssl rand -base64 "$n")
+            new=$(jq --arg t "$tag" --arg p "$pw" '.inbounds |= map(if .tag==$t then .password=$p else . end)' "$CFG")
+            ;;
+          snell)
+            pw=$(openssl rand -hex 16)
+            new=$(jq --arg t "$tag" --arg k "$pw" '.inbounds |= map(if .tag==$t then .psk=$k else . end)' "$CFG")
+            ;;
+          *)
+            pw=$(openssl rand -hex 16)
+            new=$(jq --arg t "$tag" --arg p "$pw" '.inbounds |= map(if .tag==$t then .users[0].password=$p else . end)' "$CFG")
+            ;;
+        esac
+        cfg_commit "$new" || continue
+        ok "认证信息已重置"
+        reload
+        ;;
+    esac
+    edited=1
+  done
+  [ $edited = 1 ] && show_link "$tag"
 }
 
 menu_net() {
@@ -988,11 +1154,11 @@ menu_cert() {
 menu_svc() {
   local c
   while :; do
-    screen "服务控制"
+    screen "服务管理"
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "实时日志"
+    item 4 "查看实时日志"
     sel c
     case $c in
       1) reload start ;;
@@ -1024,8 +1190,8 @@ acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 
 # 彻底卸载并逐项检查
 menu_uninstall() {
-  local rmuser=0 rmgroup=0 left=0 p
-  screen "卸载程序"
+  local rmuser=0 rmgroup=0 left=0 p rest
+  screen "卸载脚本"
   yn "确认卸载并删除全部数据?" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
@@ -1033,30 +1199,43 @@ menu_uninstall() {
   fi
   svc stop
   relay_remove
-  rm -f /etc/sysctl.d/99-$SVC-relay.conf
+  rm -f /etc/sysctl.d/99-$SVC-relay.conf /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE"
   # ACME 清理
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
-  if acme_cron; then crontab -l 2>/dev/null | grep -vF "$ACME_HOME" | crontab -; fi
-  # 服务文件
-  if [ "$INIT" = systemd ]; then
-    systemctl disable $SVC >/dev/null 2>&1
-    rm -f /etc/systemd/system/$SVC.service
-    systemctl daemon-reload; systemctl reset-failed $SVC >/dev/null 2>&1
-  else
-    rc-update del $SVC default >/dev/null 2>&1
-    rm -f /etc/init.d/$SVC /run/$SVC.pid
+  if acme_cron; then
+    rest=$(crontab -l 2>/dev/null | grep -vF "$ACME_HOME")
+    if [ -n "$rest" ]; then printf '%s\n' "$rest" | crontab -; else crontab -r >/dev/null 2>&1; fi
   fi
-  rm -rf "$DIR"
+  # 服务与运行文件
+  if [ "$INIT" = systemd ]; then
+    systemctl disable --now $SVC >/dev/null 2>&1
+    systemctl disable $SVC >/dev/null 2>&1
+  else
+    rc-service $SVC stop >/dev/null 2>&1
+    rc-update del $SVC default >/dev/null 2>&1
+  fi
+  rm -f /etc/systemd/system/$SVC.service /etc/init.d/$SVC \
+    /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC \
+    /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE"
+  if [ "$INIT" = systemd ]; then
+    systemctl daemon-reload
+    systemctl reset-failed $SVC $NFT_SVC >/dev/null 2>&1
+  fi
+  # 数据目录
+  rm -rf "$DIR" "$ACME_HOME"
   # 用户/组 (仅脚本创建的)
   if [ $rmuser = 1 ]; then
     pkill -u "$USR" >/dev/null 2>&1
+    pkill -9 -u "$USR" >/dev/null 2>&1
     if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi
   fi
   if [ $rmgroup = 1 ]; then
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   # 检查
-  for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC; do
+  for p in "$DIR" "$ACME_HOME" /etc/systemd/system/$SVC.service /etc/init.d/$SVC \
+    /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC \
+    /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE" /etc/sysctl.d/99-$SVC-relay.conf; do
     [ -e "$p" ] && { warn "残留 $p"; left=1; }
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
@@ -1067,7 +1246,7 @@ menu_uninstall() {
 }
 
 # ── 防护与中转 ──
-nft_present() { command -v nft >/dev/null 2>&1; }
+nft_present() { hash -r 2>/dev/null; command -v nft >/dev/null 2>&1; }
 nft_install() {
   nft_present && return 0
   dim "安装 nftables…"
@@ -1210,13 +1389,12 @@ EOF
 relay_remove() {
   if [ "$INIT" = systemd ]; then
     systemctl disable --now $NFT_SVC >/dev/null 2>&1
-    rm -f /etc/systemd/system/$NFT_SVC.service
-    systemctl daemon-reload
   else
     rc-service $NFT_SVC stop >/dev/null 2>&1
     rc-update del $NFT_SVC default >/dev/null 2>&1
-    rm -f /etc/init.d/$NFT_SVC
   fi
+  rm -f /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC /run/$NFT_SVC.pid
+  [ "$INIT" = systemd ] && systemctl daemon-reload
   nft_present && nft delete table ip "$NFT_TABLE" 2>/dev/null
   rm -f "$RELAY_NFT"
   return 0
@@ -1311,30 +1489,53 @@ relay_clear() {
   ok "已清除"
 }
 
+nft_uninstall() {
+  local had=0
+  nft_present && had=1
+  yn "确认卸载 nftables? 将清除本脚本中转规则与服务" n || return
+  relay_remove
+  : > "$RELAY_CONF"
+  rm -f /etc/sysctl.d/99-$SVC-relay.conf /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC /run/$NFT_SVC.pid
+  [ "$INIT" = systemd ] && systemctl daemon-reload
+  if [ $had = 1 ]; then
+    dim "卸载 nftables…"
+    if [ "$PM" = apt ]; then
+      apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
+    else
+      apk del nftables >/dev/null 2>&1
+    fi
+  fi
+  if nft_present; then err "卸载 nftables 失败"; return 1; fi
+  if [ $had = 0 ]; then ok "nftables 未安装，已清理相关配置"; else ok "已卸载 nftables"; fi
+}
+
 menu_relay() {
   local c i l p lp dip dp
   while :; do
-    screen "中转服务"
+    screen "端口中转"
     row nftables "$(nft_state)"
     row 转发 "$([ "$(ip_forward_get)" = 1 ] && echo 已开启 || echo 未开启)"
     hr
     i=0
     while IFS= read -r l; do
-      i=$((i+1)); read -r p lp dip dp <<<"$l"
+      i=$((i+1))
+      read -r p lp dip dp <<<"$l"
       row "$i" "$lp/$p → $dip:$dp"
     done < <(relay_lines)
     [ $i -gt 0 ] || dim "暂无规则"
     hr
-    item 1 "添加中转"
-    item 2 "删除中转"
+    item 1 "添加规则"
+    item 2 "删除规则"
     item 3 "重载规则"
     item 4 "清除规则"
+    item 5 "卸载 nftables"
     sel c
     case $c in
       1) relay_add ;;
       2) relay_del ;;
       3) relay_apply_rules && ok "规则已重载" ;;
       4) relay_clear ;;
+      5) nft_uninstall ;;
       0) return ;;
       *) err "无效" ;;
     esac
@@ -1344,15 +1545,15 @@ menu_relay() {
 menu_guard() {
   local c
   while :; do
-    screen "安全与中转"
+    screen "防护与中转"
     row 禁止大陆访问 "$(cn_label)"
-    row 禁BT/PT "$(bt_label)"
+    row 禁止 BT/PT "$(bt_label)"
     row 中转规则 "$(relay_count) 条"
     row nftables "$(nft_state)"
     hr
-    item 1 "禁止中国大陆访问"
-    item 2 "禁 BT/PT"
-    item 3 "中转服务 (nftables)"
+    item 1 "禁止大陆访问"
+    item 2 "禁止 BT/PT"
+    item 3 "端口中转 (nftables)"
     sel c
     case $c in
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
@@ -1448,29 +1649,32 @@ menu_main() {
     BUF=
     screen
     item 1 "新增入站"
-    item 2 "入站列表"
-    item 3 "删除入站"
+    item 2 "查看入站"
+    item 3 "修改入站"
+    item 4 "删除入站"
     hr
-    item 4 "网络设置"
-    item 5 "证书管理"
-    item 6 "服务控制"
-    item 7 "更新内核"
-    item 8 "送中检测"
-    item 9 "安全与中转"
-    item 10 "卸载程序" "$R"
+    item 5 "网络设置"
+    item 6 "证书管理"
+    item 7 "服务管理"
+    item 8 "更新内核"
+    hr
+    item 9 "送中检测"
+    item 10 "防护与中转"
+    item 11 "卸载脚本" "$R"
     hr
     sel c 退出脚本
     case $c in
       1) menu_add; pause ;;
       2) menu_list; pause ;;
-      3) menu_del; pause ;;
-      4) menu_net ;;
-      5) menu_cert ;;
-      6) menu_svc ;;
-      7) menu_update; pause ;;
-      8) menu_check; pause ;;
-      9) menu_guard ;;
-      10) menu_uninstall ;;
+      3) menu_edit; pause ;;
+      4) menu_del; pause ;;
+      5) menu_net ;;
+      6) menu_cert ;;
+      7) menu_svc ;;
+      8) menu_update; pause ;;
+      9) menu_check; pause ;;
+      10) menu_guard ;;
+      11) menu_uninstall ;;
       0) exit 0 ;;
       *) err "无效" ;;
     esac
