@@ -398,7 +398,7 @@ egress_json() {
 cfg_init() {
   mkdir -p "$DIR" "$CERTS"
   [ -f "$CFG" ] || jq -n --argjson s "$(egress_json v4first)" '
-    {log:{loglevel:"warning"}, inbounds:[],
+    {log:{logLevel:"warning"}, inbounds:[],
      outbounds:[{tag:"direct",protocol:"freedom",streamSettings:{sockopt:$s}}]}' >"$CFG"
   [ -f "$META" ] || echo '{}' >"$META"
   fix_perms
@@ -712,7 +712,7 @@ menu_edit() {
   while :; do
     proto=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.protocol' "$CFG")
     port=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.port' "$CFG")
-    net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.network // "")' "$CFG")
+    net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.method // "")' "$CFG")
     sec=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.security // "")' "$CFG")
     [ -n "$proto" ] && [ -n "$port" ] || { err "入站不存在"; return 1; }
 
@@ -894,12 +894,12 @@ add_vless() {
   id=$(cat /proc/sys/kernel/random/uuid)
   tag="vless-$net-$sec-$port"
 
-  # 字段: users / streamSettings.network / realitySettings.target
+  # 字段: users / streamSettings.method / realitySettings.target
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg id "$id" --arg flow "$flow" \
         --arg dec "$dec" --arg net "$net" --argjson sn "$SNIFF" '
     {tag:$tag, port:$port, protocol:"vless",
      settings:{users:[({id:$id,email:$tag} + (if $flow!="" then {flow:$flow} else {} end))], decryption:$dec},
-     streamSettings:{network:$net}, sniffing:$sn}')
+     streamSettings:{method:$net}, sniffing:$sn}')
   [ "$net" = xhttp ] && ib=$(jq -c --arg p "$path" '.streamSettings.xhttpSettings={path:$p,mode:"auto"}' <<<"$ib")
 
   case $sec in
@@ -945,7 +945,7 @@ add_hy2() {
         --argjson tls "$(tls_json '["h3"]' 1.3)" --argjson sn "$SNIFF" '
     {tag:$tag, port:$port, protocol:"hysteria",
      settings:{version:2,users:[{auth:$a,email:$tag}]},
-     streamSettings:{network:"hysteria",security:"tls",tlsSettings:$tls,
+     streamSettings:{method:"hysteria",security:"tls",tlsSettings:$tls,
                      hysteriaSettings:{version:2}},
      sniffing:$sn}')
   commit_inbound "$tag" "$ib" "$(host_meta)"
@@ -971,7 +971,7 @@ link_of() {   # link_of 标签 主机 [备注后缀]
     | $i.streamSettings as $s | $i.settings.users[0] as $u
     | [ $i.protocol, ($i.port|tostring),
         ($u.id // $u.auth // ""), ($u.flow // ""),
-        ($s.security // "none"), ($s.network // ""), ($s.xhttpSettings.path // ""),
+        ($s.security // "none"), ($s.method // ""), ($s.xhttpSettings.path // ""),
         ($s.realitySettings.serverNames[0] // $x.host // ""), ($s.realitySettings.shortIds[0] // ""),
         ($x.pbk // ""), ($x.enc // "none"),
         ($i.settings.method // ""), ($i.settings.password // "") ] | .[]' "$CFG" "$META")
@@ -1010,7 +1010,7 @@ show_link() {
   IFS=$'\t' read -r mode desc port mh < <(jq -rs --arg t "$tag" "$LMODE_DEF"'(.[1][$t].host // "") as $h | .[0].inbounds[]|select(.tag==$t)|
     [ lmode,
       (if .protocol=="vless" then
-         "VLESS · \((.streamSettings.network // "")|ascii_upcase) · " +
+         "VLESS · \((.streamSettings.method // "")|ascii_upcase) · " +
          (if (.streamSettings.security//"none")=="none" then "ENCRYPTION" else (.streamSettings.security|ascii_upcase) end)
        elif .protocol=="shadowsocks" then "Shadowsocks · " + .settings.method
        else "Hysteria2" end),
@@ -1244,7 +1244,7 @@ fetch_file() {   # fetch_file 文件 URL...
 }
 
 cn_enabled() {
-  jq -e '(.routing.rules // []) | any((.source // []) | index("geoip:cn"))' "$CFG" >/dev/null 2>&1
+  jq -e '(.routing.rules // []) | any((.sourceIP // []) | index("geoip:cn"))' "$CFG" >/dev/null 2>&1
 }
 cn_label() { if cn_enabled; then printf '%s已开启%s' "$G" "$N"; else echo "已关闭"; fi; }
 cn_set() {
@@ -1260,13 +1260,13 @@ cn_set() {
     }
     new=$(jq '
       .outbounds |= (if any(.[]; .tag=="block") then . else . + [{tag:"block",protocol:"blackhole"}] end)
-      | .routing.rules = ([{"type":"field","source":["geoip:cn"],"outboundTag":"block"}]
-          + ((.routing.rules // []) | map(select(((.source // []) | index("geoip:cn")) | not))))' "$CFG") \
+      | .routing.rules = ([{"sourceIP":["geoip:cn"],"outboundTag":"block"}]
+          + ((.routing.rules // []) | map(select(((.sourceIP // []) | index("geoip:cn")) | not))))' "$CFG") \
       || { err "配置生成失败"; return 1; }
   else
     new=$(jq '
       if .routing then
-        .routing.rules = ((.routing.rules // []) | map(select(((.source // []) | index("geoip:cn")) | not)))
+        .routing.rules = ((.routing.rules // []) | map(select(((.sourceIP // []) | index("geoip:cn")) | not)))
         | (if (.routing.rules | length) == 0 then del(.routing.rules) else . end)
         | (if (.routing | length) == 0 then del(.routing) else . end)
       else . end
@@ -1287,7 +1287,7 @@ bt_set() {
   if [ "$on" = 1 ]; then
     new=$(jq '
       .outbounds |= (if any(.[]; .tag=="block") then . else . + [{tag:"block",protocol:"blackhole"}] end)
-      | .routing.rules = ([{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]
+      | .routing.rules = ([{"protocol":["bittorrent"],"outboundTag":"block"}]
           + ((.routing.rules // []) | map(select((((.protocol // []) | index("bittorrent")) and .outboundTag=="block") | not))))' "$CFG") \
       || { err "配置生成失败"; return 1; }
   else
