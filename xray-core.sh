@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
-#  xray-core.sh · Xray-core 交互式管理脚本（无需命令行参数）
+# xray-core.sh · Xray-core 管理脚本 (root)
 #
-#  文档  https://xtls.github.io
-#  入站  VLESS / Shadowsocks / Hysteria2
-#  传输  RAW / XHTTP
-#  安全  REALITY / TLS / Encryption（VLESS）
-#  网络  监听：双栈 / 仅 IPv4 / 仅 IPv6    出口：IPv4 优先 / IPv6 优先 / 仅 IPv4 / 仅 IPv6
-#  系统  Debian / Ubuntu (systemd) · Alpine (OpenRC) · amd64 / arm64
-#  目录  /usr/local/etc/xray/（config.json 为唯一入站配置，证书在 certs/）
-#  运行  脚本需 root 执行；Xray-core 进程以低权限用户 xray 运行
+# VLESS/SS/Hysteria2 · REALITY/TLS/Encryption · RAW/XHTTP · systemd/OpenRC
+# 目录 /usr/local/etc/xray/
 # ──────────────────────────────────────────────────────────────
 
-# Alpine 默认没有 bash：自动安装后以 bash 重新执行本脚本
+# 缺少 bash 时自动安装并重执行
 if [ -z "${BASH_VERSION:-}" ]; then
   command -v apk >/dev/null 2>&1 && apk add --no-cache bash >/dev/null 2>&1
   command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"
@@ -20,17 +14,17 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 umask 077
-shopt -s lastpipe 2>/dev/null
+shopt -s lastpipe
 export DEBIAN_FRONTEND=noninteractive
 USR=xray
 SVC=xray
 DIR=/usr/local/etc/xray
 BIN=$DIR/xray
 CFG=$DIR/config.json
-META=$DIR/meta.json          # 生成分享链接所需的附加信息 (REALITY 公钥、Encryption、证书域名)
+META=$DIR/meta.json          # 分享链接附加信息
 CERTS=$DIR/certs
 ACME_HOME=$DIR/.acme
-MARK=$DIR/.created           # 记录由本脚本创建的用户/组，卸载时据此精确删除
+MARK=$DIR/.created           # 脚本创建的用户/组标记
 
 PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; XVER=; PICKED=; HRS=; BUF=
 CERT_DOMAIN=; RPRIV=; RPUB=; DEC=; ENC=
@@ -46,20 +40,20 @@ fi
 cls()  { printf '\033[H\033[2J'; }
 mkhr() { local i; HRS=; for ((i=0; i<$1; i++)); do HRS+=─; done; }
 hr()   { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
-# 结果输出同时写入 BUF；下一次清屏后在顶栏下显示一次并清空，避免信息堆积
+# 结果暂存，下次清屏显示
 say()  { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
 rule() { say "$D$HRS$N"; }
 ok()   { say "$G✓$N $*"; }
 err()  { say "$R✗$N $*"; }
 warn() { say "$Y!$N $*"; }
-dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示/菜单文字，不进入结果区
+dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示（不入结果区）
 inf()  { say "$(dim "$@")"; }
-row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 键值行 (不进入结果区)
-kv()   { say "$(row "$@")"; }                            # 同 row，但进入结果区
-bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 输入校验提示，不进入结果区
+row()  { printf '%s%s%s %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
+kv()   { say "$(row "$@")"; }                            # 同上，入结果区
+bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 校验提示（不入结果区）
 pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
 on_int() { echo; exit 0; }
-# 等同 encodeURIComponent (按字节编码，纯 bash，无需 jq)
+# encodeURIComponent
 urlenc() {
   local LC_ALL=C s=$1 i c o=
   for ((i=0; i<${#s}; i++)); do
@@ -68,22 +62,21 @@ urlenc() {
   done
   printf '%s' "$o"
 }
-mkhr 24
 
-# 菜单项:  item 序号 名称 [整行颜色]
+# 菜单项: item 序号 名称 [颜色]
 item() {
   if [ -n "${3:-}" ]; then printf '%s%s %s%s\n' "$3" "$1" "$2" "$N"
   else printf '%s%s%s %s\n' "$C" "$1" "$N" "$2"; fi
 }
 
-# 输入:  ask 变量 提示 [默认值]
+# 输入: ask 变量 提示 [默认]
 ask() {
   local _d=${3:-} _r
   read -r -p "${C}›${N} $2${_d:+ ${D}[$_d]${N}}: " _r || { echo; exit 0; }
   printf -v "$1" '%s' "${_r:-$_d}"
 }
 
-# 确认:  yn 提示 [y|n]
+# 确认: yn 提示 [y|n]
 yn() {
   local d=${2:-y} r h
   [ "$d" = y ] && h='Y/n' || h='y/N'
@@ -91,28 +84,27 @@ yn() {
   r=${r:-$d}; [[ $r == [Yy]* ]]
 }
 
-# 选择:  choose 变量 标题 选项...   (默认 0 = 返回上级，此时返回码为 1)
+# 选择: choose 变量 标题 选项... (0 返回)
 choose() {
   local __v=$1 __t=$2 __i=1 __c __o; shift 2
   dim "$__t"
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i+1)); done
-  item 0 "返回上级"
+  item 0 "返回"
   while :; do
     ask __c "选择" 0
-    [[ $__c == [qQ] ]] && return 1
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选项"; continue; fi
-    __c=$((10#$__c))                       # 避免 08 之类被当作八进制
-    if [ "$__c" -gt "$#" ]; then bad "无效选项"; continue; fi
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    __c=$((10#$__c))                       # 避免八进制
+    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-# 菜单页脚与输入:  sel 变量 [末项名称]
-sel() { item 0 "${2:-返回上级}"; ask "$1" "选择" 0; }
+# 页脚输入: sel 变量 [末项]
+sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
 
-# 页头:  screen [页面名]
-# 清屏后在顶栏下显示上一步的结果 (BUF)；分割线长度与顶栏显示宽度一致
+# 页头: screen [标题]
+# 显示上次结果 (BUF)
 screen() {
   local w=9 cnt notice=$BUF
   BUF=
@@ -133,29 +125,29 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "请使用 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
     *" alpine "*) PM=apk ;;
     *" debian "*|*" ubuntu "*) PM=apt ;;
-    *) err "仅支持 Debian / Ubuntu / Alpine"; exit 1 ;;
+    *) err "不支持此系统"; exit 1 ;;
   esac
   if [ "$PM" = apk ]; then
-    command -v rc-service >/dev/null 2>&1 || { err "未找到 OpenRC"; exit 1; }
+    command -v rc-service >/dev/null 2>&1 || { err "缺少 OpenRC"; exit 1; }
     INIT=openrc
   else
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then INIT=systemd
-    else err "未检测到 systemd"; exit 1; fi
+    else err "缺少 systemd"; exit 1; fi
   fi
   case "$(uname -m)" in
     x86_64|amd64)  ARCH=64 ;;
     aarch64|arm64) ARCH=arm64-v8a ;;
-    *) err "不支持的架构: $(uname -m)"; exit 1 ;;
+    *) err "不支持的架构 $(uname -m)"; exit 1 ;;
   esac
 }
 
-# 安装软件包:  pkg 包名...
+# 安装依赖: pkg 包名...
 pkg() {
   if [ "$PM" = apt ]; then apt-get update -qq && apt-get install -y -qq "$@"
   else apk add --no-cache "$@"; fi >/dev/null 2>&1
@@ -164,22 +156,22 @@ pkg() {
 deps() {
   local c need=0 pk=(curl jq unzip openssl ca-certificates iproute2)
   for c in curl jq unzip openssl; do command -v "$c" >/dev/null 2>&1 || need=1; done
-  ip -V 2>&1 | grep -q iproute2 || need=1      # busybox 的 ip 不支持 route get
+  ip -V 2>&1 | grep -q iproute2 || need=1      # busybox ip 不支持 route get
   if [ "$INIT" = openrc ]; then
     pk+=(libcap-utils)
     command -v setcap >/dev/null 2>&1 || need=1
   fi
   [ $need = 0 ] && return 0
-  dim "正在安装依赖…"
+  dim "安装依赖…"
   pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
 }
 
-# 注意: /proc 文件 stat 大小恒为 0, [ -s ... ] 永远为假, 必须按内容判断
+# /proc 大小恒为 0，按内容判断
 has_ipv6()  { grep -qs . /proc/net/if_inet6; }
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
-# 公网 IPv4 / IPv6 → IP4 / IP6
-# 探测公网 IP:  pub_ip 4|6 正则 URL...
+# 公网 IP → IP4 / IP6
+# 探测公网 IP: pub_ip 4|6 正则 URL...
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
   for u; do
@@ -197,11 +189,11 @@ get_ip() {
 
 refresh_ver() { XVER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $2}'); }
 
-# ── 用户 / 权限 ──
-# 创建专用系统用户 (无登录 shell、无家目录)，并写入标记文件，卸载时据此删除
+# ── 用户/权限 ──
+# 创建系统用户并记录标记
 ensure_user() {
   local made_user=0 made_group=0 parent=${DIR%/*}
-  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下 mkdir -p 会建成 700，xray 用户将无法访问
+  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下需显式 755
   mkdir -p "$DIR"
   id "$USR" >/dev/null 2>&1 && return 0
   if [ "$PM" = apt ]; then
@@ -211,13 +203,13 @@ ensure_user() {
     if ! grep -q "^$USR:" /etc/group; then addgroup -S "$USR" && made_group=1; fi
     adduser -S -D -H -h /nonexistent -G "$USR" -s /sbin/nologin "$USR" && made_user=1
   fi
-  if [ $made_user = 0 ]; then err "创建用户 $USR 失败"; exit 1; fi
+  if [ $made_user = 0 ]; then err "创建用户失败"; exit 1; fi
   echo user >>"$MARK"
   [ $made_group = 1 ] && echo group >>"$MARK"
   return 0
 }
 
-# 权限模型: 配置与密钥归 root:$USR 且仅组可读；meta 与 acme 目录仅 root 可访问
+# 配置归 root:$USR (组只读)；meta/acme 仅 root
 fix_perms() {
   local f
   id "$USR" >/dev/null 2>&1 || return 0
@@ -225,7 +217,7 @@ fix_perms() {
   chown root:"$USR" "$DIR" "$CERTS" 2>/dev/null; chmod 750 "$DIR" "$CERTS" 2>/dev/null
   if [ -f "$CFG" ]; then chown root:"$USR" "$CFG"; chmod 640 "$CFG"; fi
   if [ -f "$META" ]; then chown root:root "$META"; chmod 600 "$META"; fi
-  # 注意: chown 会清除文件 capability，所以仅在属主不符时才执行
+  # chown 会清除 capability，仅属主不符时执行
   if [ -f "$BIN" ]; then
     [ "$(stat -c %U:%G "$BIN")" = root:root ] || chown root:root "$BIN"
     chmod 755 "$BIN"
@@ -239,15 +231,15 @@ fix_perms() {
   set_cap
 }
 
-# Alpine (OpenRC) 用 setcap 授予绑定 1024 以下端口的能力 (systemd 由 AmbientCapabilities 处理)
-# 幂等：已具备则跳过；fix_perms 每次都会调用，防止 chown 或替换二进制后丢失
+# OpenRC 用 setcap 绑定 <1024 端口
+# 幂等，防 chown/替换后丢失
 set_cap() {
   [ "$INIT" = openrc ] || return 0
   [ -f "$BIN" ] || return 0
   command -v setcap >/dev/null 2>&1 || return 0
   getcap "$BIN" 2>/dev/null | grep -q cap_net_bind_service && return 0
   setcap cap_net_bind_service=+ep "$BIN" 2>/dev/null \
-    || warn "setcap 失败 (文件系统不支持 xattr?)，xray 用户无法监听 1024 以下端口"
+    || warn "setcap 失败，无法监听 <1024 端口"
 }
 
 # ── 服务 ──
@@ -300,7 +292,7 @@ EOF
   fi
 }
 
-svc() {   # svc start|stop|restart (输出静默)
+svc() {   # svc start|stop|restart (静默)
   if [ "$INIT" = systemd ]; then systemctl "$1" $SVC; else rc-service $SVC "$1"; fi >/dev/null 2>&1
 }
 
@@ -309,54 +301,41 @@ is_up() {
   else rc-service $SVC status 2>/dev/null | grep -q started; fi
 }
 
-# 最近日志：服务启动失败时用于诊断
-#   systemd  读取 journald
-#   OpenRC   不落盘日志；以服务用户前台试运行 3 秒，捕获启动阶段的输出
-logs() {
-  local n=${1:-20}
-  if [ "$INIT" = systemd ]; then
-    journalctl -u "$SVC" -n "$n" --no-pager 2>/dev/null | pipe_say
-  else
-    su -s /bin/sh "$USR" -c "exec timeout 3 $BIN run -c $CFG" 2>&1 | tail -n "$n" | pipe_say
-  fi
-}
-
-# 实时日志 (Ctrl-C 结束并返回菜单)
-#   systemd  journalctl -f，服务不受影响
-#   OpenRC   没有日志文件：暂停服务，前台运行内核直接输出，结束后自动恢复服务
+# 实时日志 (Ctrl-C 返回)
+# systemd: journalctl -f · OpenRC: 前台运行，结束后恢复服务
 logs_live() {
   if [ "$INIT" = systemd ]; then
-    dim "实时日志，按 Ctrl-C 返回"
+    dim "日志中，Ctrl-C 返回"
     trap ':' INT
-    journalctl -u "$SVC" -n 20 -f --no-pager
+    journalctl -u "$SVC" -f --no-pager
     trap on_int INT
     return 0
   fi
-  dim "Alpine 不保存日志文件：实时日志期间服务会暂停，结束后自动恢复"
+  dim "Alpine 无日志文件，查看期间服务暂停"
   yn "继续?" y || return 0
   svc stop
-  dim "实时日志，按 Ctrl-C 结束并恢复服务"
+  dim "日志中，Ctrl-C 结束并恢复服务"
   trap ':' INT
   su -s /bin/sh "$USR" -c "exec $BIN run -c $CFG"
   trap on_int INT
-  pkill -u "$USR" >/dev/null 2>&1     # 清理可能残留的前台进程，释放端口
+  pkill -u "$USR" >/dev/null 2>&1     # 清理残留前台进程
   echo
   reload
 }
 
-# 按配置启停服务:  reload [start|restart]  (无入站时一律停止)
+# 按配置启停: reload [start|restart]
 reload() {
   local n
   n=$(n_inb)
   [[ $n =~ ^[0-9]+$ ]] || { err "读取配置失败"; return 1; }
   if [ "$n" -eq 0 ]; then
     svc stop
-    inf "暂无入站，服务已停止"
+    inf "暂无入站"
     return 0
   fi
   svc "${1:-restart}"
   sleep 2
-  if is_up; then ok "服务运行中"; else err "服务启动失败，启动输出:"; logs 12; return 1; fi
+  if is_up; then ok "运行中"; else err "启动失败"; return 1; fi
 }
 
 # ── 安装 / 配置 ──
@@ -367,24 +346,24 @@ latest_tag() {
   echo "$t"
 }
 
-# 下载、校验、解压并试运行:  xray_fetch 标签 临时目录
+# 下载校验并试运行: xray_fetch 标签 目录
 xray_fetch() {
   local url=https://github.com/XTLS/Xray-core/releases/download/$1/Xray-linux-$ARCH.zip want got
   curl -fsSL -m300 -o "$2/x.zip" "$url" || { err "下载失败"; return 1; }
   want=$(curl -fsSL -m15 "$url.dgst" 2>/dev/null | awk -F= '$1=="SHA2-256"{gsub(/[ \r]/,"",$2); print $2; exit}')
-  [ -n "$want" ] || { err "无法获取 SHA256 校验值，已中止安装"; return 1; }
+  [ -n "$want" ] || { err "缺少 SHA256，已中止"; return 1; }
   got=$(sha256sum "$2/x.zip" | awk '{print $1}')
   [ "$want" = "$got" ] || { err "SHA256 校验失败"; return 1; }
   unzip -q -o "$2/x.zip" -d "$2/x" || { err "解压失败"; return 1; }
   chmod +x "$2/x/xray"
-  "$2/x/xray" version >/dev/null 2>&1 || { err "二进制无法在本系统运行"; return 1; }
+  "$2/x/xray" version >/dev/null 2>&1 || { err "二进制无法运行"; return 1; }
 }
 
-# 安装内核:  xray_install [版本标签]  (缺省为最新稳定版)
+# 安装内核: xray_install [标签]
 xray_install() {
   local tag=${1:-} tmp rc=1
-  [ -n "$tag" ] || tag=$(latest_tag) || { err "获取最新版本失败，请检查网络"; return 1; }
-  dim "正在下载 Xray-core $tag …"
+  [ -n "$tag" ] || tag=$(latest_tag) || { err "获取版本失败"; return 1; }
+  dim "下载 Xray-core $tag …"
   tmp=$(mktemp -d)
   if xray_fetch "$tag" "$tmp"; then
     if install -m 755 "$tmp/x/xray" "$BIN.new" && mv -f "$BIN.new" "$BIN"; then rc=0; else err "安装失败"; fi
@@ -392,11 +371,11 @@ xray_install() {
   rm -rf "$tmp" "$BIN.new"
   [ $rc = 0 ] || return 1
   fix_perms; refresh_ver
-  ok "Xray-core v$XVER 已安装"
+  ok "已安装 v$XVER"
 }
 
-# freedom 出站 sockopt (按官方文档): 优先 = UseIP + happyEyeballs；仅 = ForceIPv4 / ForceIPv6
-#   egress_json v4first|v6first|v4only|v6only
+# 出口 sockopt: 优先=UseIP+happyEyeballs，仅=Force*
+# egress_json v4first|v6first|v4only|v6only
 egress_json() {
   case $1 in
     v4only) echo '{"domainStrategy":"ForceIPv4"}' ;;
@@ -406,7 +385,7 @@ egress_json() {
   esac
 }
 
-# 私网 / 回环地址：Xray v26.4.15+ 的 freedom 出站对 VLESS / SS / Hysteria 等入站的连接默认拦截 (finalRules 内置规则)，无需再配路由
+# 私网/回环由 freedom 默认拦截
 cfg_init() {
   mkdir -p "$DIR" "$CERTS"
   [ -f "$CFG" ] || jq -n --argjson s "$(egress_json v4first)" '
@@ -416,14 +395,13 @@ cfg_init() {
   fix_perms
 }
 
-n_inb() { jq '.inbounds|length' "${1:-$CFG}" 2>/dev/null; }   # 入站数量
+n_inb() { jq '.inbounds|length' "$CFG" 2>/dev/null; }   # 入站数量
 
-# 提交配置：先校验，通过后才替换 config.json；失败则保持原配置不变
+# 提交配置: 校验通过才替换
 cfg_commit() {
   local t=$DIR/new.json out
   printf '%s\n' "$1" | jq . >"$t" 2>/dev/null || { err "JSON 无效"; rm -f "$t"; return 1; }
-  # 无入站的配置部分内核版本会拒绝，仅做 JSON 校验
-  if [ "$(n_inb "$t")" != 0 ] && ! out=$("$BIN" run -test -c "$t" 2>&1); then
+  if ! out=$("$BIN" run -test -c "$t" 2>&1); then
     err "配置校验失败"
     printf '%s\n' "$out" | tail -n 8 | pipe_say
     rm -f "$t"; return 1
@@ -434,10 +412,10 @@ cfg_commit() {
 meta_edit() { jq "$@" "$META" >"$META.tmp" && mv -f "$META.tmp" "$META"; }
 meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
 meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
-host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }   # 证书域名元数据
+host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }   # 域名元数据
 
 # ── 端口 ──
-# 端口是否已被系统占用 (读取 /proc/net，无需 ss):  port_used 端口 tcp|udp
+# 系统端口占用: port_used 端口 tcp|udp
 port_used() {
   local h; h=$(printf ':%04X' "$1")
   if [ "$2" = tcp ]; then
@@ -447,34 +425,33 @@ port_used() {
   fi
 }
 
-# 检查端口占用 (入站配置 + 系统)。返回 0 = 已占用；kind: tcp|udp|both；第 3 参数非空时静默
+# 端口占用检查 (配置+系统)，返回 0=占用；$3 非空则静默
 port_busy() {
   local p=$1 k=$2 q=${3:-} e
   while read -r e; do
     [ -z "$e" ] && continue
     if [ "$e" = both ] || [ "$k" = both ] || [ "$e" = "$k" ]; then
-      [ -n "$q" ] || bad "端口 $p 已被其他入站使用"; return 0
+      [ -n "$q" ] || bad "端口 $p 已被入站使用"; return 0
     fi
   done < <(jq -r --argjson p "$p" '.inbounds[]|select(.port==$p)|
            if .protocol=="hysteria" then "udp" elif .protocol=="shadowsocks" then "both" else "tcp" end' "$CFG")
-  if [ "$k" != udp ] && port_used "$p" tcp; then [ -n "$q" ] || bad "TCP $p 已被系统占用"; return 0; fi
-  if [ "$k" != tcp ] && port_used "$p" udp; then [ -n "$q" ] || bad "UDP $p 已被系统占用"; return 0; fi
+  if [ "$k" != udp ] && port_used "$p" tcp; then [ -n "$q" ] || bad "TCP $p 已占用"; return 0; fi
+  if [ "$k" != tcp ] && port_used "$p" udp; then [ -n "$q" ] || bad "UDP $p 已占用"; return 0; fi
   return 1
 }
 
-rand_port() { echo $(( RANDOM % 50000 + 10000 )); }
-
-# 询问端口:  ask_port 变量 kind 默认端口  (默认端口被占用时自动换成随机端口；输入 0 返回)
+# 询问端口: ask_port 变量 kind 默认端口 (占用则随机；0 返回)
 ask_port() {
   local p d=$3 kl
   case $2 in tcp) kl=TCP ;; udp) kl=UDP ;; *) kl="TCP+UDP" ;; esac
-  while port_busy "$d" "$2" q; do d=$(rand_port); done
+  while port_busy "$d" "$2" q; do d=$(( RANDOM % 50000 + 10000 )); done
   while :; do
-    ask p "监听端口 ${D}(${kl}，0 返回)${N}" "$d"
+    ask p "端口 ${D}(${kl}，0 返回)${N}" "$d"
     [ "$p" = 0 ] && return 1
-    if ! [[ $p =~ ^[0-9]{1,5}$ ]]; then bad "端口无效，范围 1-65535"; continue; fi
-    p=$((10#$p))                           # 08080 → 8080，避免被当作八进制 / 非法 JSON 数字
-    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then bad "端口无效，范围 1-65535"; continue; fi
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
+      bad "端口 1-65535"; continue
+    fi
+    p=$((10#$p))
     port_busy "$p" "$2" && continue
     printf -v "$1" '%s' "$p"; return 0
   done
@@ -489,7 +466,7 @@ gen_reality() {
   [ -n "$RPRIV" ] && [ -n "$RPUB" ]
 }
 
-# $1: 1=X25519  2=ML-KEM-768 (后量子)；vlessenc 依次输出 X25519、ML-KEM-768
+# $1: 1=X25519 2=ML-KEM-768
 gen_enc() {
   local o d e
   o=$("$BIN" vlessenc 2>&1) || return 1
@@ -501,52 +478,52 @@ gen_enc() {
 
 # ── 证书 ──
 valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
-# 询问域名:  ask_domain 变量  (留空返回 1；格式无效提示后返回 1)
+# 询问域名: ask_domain 变量 (空/无效返回)
 ask_domain() {
   local __d
-  ask __d "域名 ${D}(留空返回)${N}" ""
+  ask __d "域名 ${D}(空返回)${N}" ""
   [ -n "$__d" ] || return 1
-  valid_name "$__d" || { err "域名格式无效"; return 1; }
+  valid_name "$__d" || { err "域名无效"; return 1; }
   printf -v "$1" '%s' "$__d"
 }
 
-# 自签证书只签域名 (如 bing.com)：证书域名仅作 SNI，客户端连接地址仍是服务器 IP
+# 自签证书仅域名作 SNI，连接用服务器 IP
 cert_self() {
   local d=$1
-  valid_name "$d" || { err "域名格式无效"; return 1; }
-  if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then err "自签证书需使用域名 (如 bing.com)，不支持 IP"; return 1; fi
-  if [ -f "$CERTS/$d.crt" ] && ! yn "certs/$d.crt 已存在，覆盖会使旧证书指纹 / 分享链接失效，继续?" n; then return 1; fi
+  valid_name "$d" || { err "域名无效"; return 1; }
+  if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then err "需域名，不支持 IP"; return 1; fi
+  if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt? (旧链接将失效)" n; then return 1; fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
     -keyout "$CERTS/$d.key" -out "$CERTS/$d.crt" -subj "/CN=$d" \
-    -addext "subjectAltName=DNS:$d" >/dev/null 2>&1 || { err "自签证书生成失败"; return 1; }
+    -addext "subjectAltName=DNS:$d" >/dev/null 2>&1 || { err "生成失败"; return 1; }
   fix_perms
-  ok "已生成自签证书 certs/$d.crt"
+  ok "已生成 certs/$d.crt"
 }
 
 cert_import() {
   local d c k
   ask_domain d || return 1
-  ask c "证书文件 (fullchain)" ""; ask k "私钥文件" ""
-  [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在，请检查路径"; return 1; }
+  ask c "证书 (fullchain)" ""; ask k "私钥" ""
+  [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在"; return 1; }
   openssl x509 -in "$c" -noout 2>/dev/null || { err "证书格式无效"; return 1; }
   [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k" -pubout 2>/dev/null)" ] \
-    || { err "证书与私钥不匹配 (或私钥已加密 / 格式无效)"; return 1; }
+    || { err "证书与私钥不匹配"; return 1; }
   install -m 644 "$c" "$CERTS/$d.crt" && install -m 600 "$k" "$CERTS/$d.key" || return 1
   CERT_DOMAIN=$d
   fix_perms
-  ok "已导入证书 certs/$d.crt"
+  ok "已导入 certs/$d.crt"
 }
 
 cert_acme() {
   local d=$1 e=$2 a=$ACME_HOME/acme.sh t out
-  warn "需要域名已解析到本机，且 80 端口空闲"
-  port_used 80 tcp && { err "TCP 80 已被占用，无法使用 standalone 验证"; return 1; }
-  dim "正在安装依赖 (socat / cron)…"
+  warn "域名需解析到本机且 80 空闲"
+  port_used 80 tcp && { err "TCP 80 已占用"; return 1; }
+  dim "安装依赖…"
   if [ "$PM" = apt ]; then
-    pkg socat cron || warn "依赖安装失败，申请可能不成功"
+    pkg socat cron || warn "依赖安装失败"
     systemctl enable --now cron >/dev/null 2>&1
   else
-    pkg socat || warn "依赖安装失败，申请可能不成功"
+    pkg socat || warn "依赖安装失败"
     rc-update add crond default >/dev/null 2>&1; rc-service crond start >/dev/null 2>&1
   fi
   if [ ! -x "$a" ]; then
@@ -559,21 +536,21 @@ cert_acme() {
     rm -rf "$t"
   fi
   "$a" --home "$ACME_HOME" --set-default-ca --server letsencrypt >/dev/null 2>&1
-  dim "正在申请证书…"
+  dim "申请证书…"
   out=$("$a" --home "$ACME_HOME" --issue -d "$d" --standalone --keylength ec-256 2>&1)
   if [ ! -f "$ACME_HOME/${d}_ecc/$d.cer" ]; then
     err "证书申请失败:"; printf '%s\n' "$out" | tail -n 6 | pipe_say; return 1
   fi
-  # 续期后由 acme.sh 回调：恢复密钥权限；Xray-core 每 3600 秒热加载证书 (官方文档)，无需重启
+  # 续期回调恢复权限；内核每 3600s 热加载证书
   "$a" --home "$ACME_HOME" --install-cert -d "$d" --ecc \
     --fullchain-file "$CERTS/$d.crt" --key-file "$CERTS/$d.key" \
     --reloadcmd "chgrp $USR '$CERTS/$d.key'; chmod 640 '$CERTS/$d.key'; chmod 644 '$CERTS/$d.crt'" >/dev/null 2>&1 \
     || { err "证书安装失败"; return 1; }
   fix_perms
-  ok "证书已签发，自动续期已启用"
+  ok "证书已签发，已启用自动续期"
 }
 
-# 选择或新建证书，结果写入 CERT_DOMAIN；参数 new 表示仅新建
+# 选择/新建证书 → CERT_DOMAIN (new 仅新建)
 pick_cert() {
   local f c d e list=() opts=()
   CERT_DOMAIN=
@@ -582,26 +559,26 @@ pick_cert() {
     opts=("${list[@]}")
   fi
   opts+=("自签证书" "导入证书" "申请证书")
-  choose c "证书选择" "${opts[@]}" || return 1
+  choose c "选择证书" "${opts[@]}" || return 1
   if [ "$c" -le "${#list[@]}" ]; then
     CERT_DOMAIN=${list[$((c-1))]}
   else
     case $((c - ${#list[@]})) in
-      1) ask d "自签域名 ${D}(仅作 SNI，连接地址仍用服务器 IP)${N}" "bing.com"
+      1) ask d "自签域名 ${D}(仅 SNI)${N}" "bing.com"
          cert_self "$d" || return 1; CERT_DOMAIN=$d ;;
       2) cert_import || return 1 ;;
       3) ask_domain d || return 1
-         ask e "邮箱 ${D}(接收到期提醒)${N}" "admin@$d"
+         ask e "邮箱 ${D}(到期提醒)${N}" "admin@$d"
          cert_acme "$d" "$e" || return 1; CERT_DOMAIN=$d ;;
     esac
   fi
   return 0
 }
 
-# 证书 SHA-256 指纹 (小写十六进制，无冒号)：VLESS 分享链接 pcs 参数
+# 证书 SHA-256 指纹: VLESS pcs 参数
 cert_pin() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//; s/://g' | tr 'A-F' 'a-f'; }
 
-# 证书到期日 YYYY-MM-DD / 是否自签 (issuer == subject)
+# 证书到期日 / 是否自签
 cert_end() {
   openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' |
     awk '{printf "%s-%02d-%02d", $4, (index("JanFebMarAprMayJunJulAugSepOctNovDec",$1)+2)/3, $2}'
@@ -613,36 +590,36 @@ is_self() {
   [ -n "$i" ] && [ "$i" = "$s" ]
 }
 
-# 生成入站 TLS 配置:  tls_json alpn(JSON 数组) 最低版本
+# 入站 TLS 配置: tls_json alpn 最低版本
 tls_json() {
   jq -nc --arg c "$CERTS/$CERT_DOMAIN.crt" --arg k "$CERTS/$CERT_DOMAIN.key" \
     --argjson a "$1" --arg v "$2" \
     '{minVersion:$v,alpn:$a,certificates:[{certificateFile:$c,keyFile:$k}]}'
 }
 
-# ── 网络: 监听 / 出口 ──
-# 监听模式 (按官方文档): "::" 与 "0.0.0.0" 等价，均为双栈监听
-#   双栈 listen "::" · 仅 IPv6 "::" + sockopt.V6Only · 仅 IPv4 须绑定本机具体的 IPv4 地址
+# ── 网络: 监听/出口 ──
+# 监听: 双栈 "::" · 仅 IPv6 "::"+V6Only
+# 仅 IPv4 绑定本机地址
 L4=
 local_ip4() { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
-# 切换到 v4 模式前取得本机 IPv4 → L4
+# 取本机 IPv4 → L4
 prep_listen() {
   [ "$1" = v4 ] || return 0
   L4=$(local_ip4)
-  [ -n "$L4" ] || { err "无法获取本机 IPv4 地址，无法设置仅 IPv4 监听"; return 1; }
+  [ -n "$L4" ] || { err "无法获取本机 IPv4"; return 1; }
 }
-# jq 函数: 从入站推断监听模式 (v4: 监听地址为具体 IPv4)
+# 从入站推断监听模式
 LMODE_DEF='def lmode: (.listen // "::") as $l
   | if .streamSettings.sockopt.V6Only == true then "v6"
     elif ($l|test("^[0-9]+(\\.[0-9]+){3}$")) and $l != "0.0.0.0" then "v4" else "dual" end; '
 LISTEN_TIDY='(if (.streamSettings.sockopt // null) == {} then del(.streamSettings.sockopt) else . end)
   | (if (.streamSettings // null) == {} then del(.streamSettings) else . end)'
-listen_jq() {   # dual | v4 | v6 → 作用于单个入站的 jq 过滤器
+listen_jq() {   # dual|v4|v6 → jq 过滤器
   local l=:: v='del(.streamSettings.sockopt.V6Only)'
   case $1 in v4) l=$L4 ;; v6) v='.streamSettings.sockopt.V6Only=true' ;; esac
   echo ".listen=\"$l\" | $v | $LISTEN_TIDY"
 }
-# 当前监听模式: 取首个入站；无入站时取已保存值，再按系统是否启用 IPv6 给默认
+# 当前监听模式: 取首个入站，无则默认
 cur_listen() {
   local m
   m=$(jq -r "$LMODE_DEF"'.inbounds[0] | if . == null then empty else lmode end' "$CFG" 2>/dev/null)
@@ -654,13 +631,13 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 
 set_listen() {
   local new
-  if [ "$1" != v4 ] && ! has_ipv6; then err "系统未启用 IPv6"; return 1; fi
+  if [ "$1" != v4 ] && ! has_ipv6; then err "未启用 IPv6"; return 1; fi
   prep_listen "$1" || return 1
   new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
   meta_set _listen "\"$1\""
-  ok "监听模式已设为: $(listen_label "$1")"
-  [ "$1" = v4 ] && inf "已绑定本机 IPv4 $L4；本机地址变更后请重新设置一次"
+  ok "监听: $(listen_label "$1")"
+  [ "$1" = v4 ] && inf "已绑定 $L4，地址变更后需重设"
   reload
 }
 
@@ -684,7 +661,7 @@ set_egress() {
       .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | del(.domainStrategy, .happyEyeballs)) + $s)
       else . end)' "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
-  ok "出口策略已设为: $(egress_label "$1")"
+  ok "出口: $(egress_label "$1")"
   reload
 }
 
@@ -700,26 +677,26 @@ menu_net() {
     sel c
     case $c in
       1) choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" && set_listen "${lm[t-1]}" ;;
-      2) choose t "出口策略 (仅作用于 TCP；UDP 固定优先 IPv4)" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6" && set_egress "${eg[t-1]}" ;;
-      0|q|Q) return ;;
-      *) err "无效选项" ;;
+      2) choose t "出口策略 (UDP 固定 IPv4 优先)" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6" && set_egress "${eg[t-1]}" ;;
+      0) return ;;
+      *) err "无效" ;;
     esac
   done
 }
 
 # ── 新增入站 ──
-# 提交入站:  commit_inbound 标签 入站JSON 元数据JSON
+# 提交入站: commit_inbound 标签 JSON 元数据
 commit_inbound() {
   local new mode
   mode=$(cur_listen); prep_listen "$mode" || return 1
   new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$mode")]" "$CFG") || { err "配置生成失败"; return 1; }
-  cfg_commit "$new" || return 0     # 校验失败: 错误已写入结果区
+  cfg_commit "$new" || return 0     # 失败信息已在结果区
   meta_set "$1" "$3"
   reload
-  show_link "$1" new      # 即使服务启动失败也展示链接，便于排查
+  show_link "$1" new      # 失败也显示链接
 }
 
-# 顺序: 协议(menu_add) → 传输 → 安全 → 端口 / 站点 / 证书 …
+# 顺序: 协议 → 传输 → 安全 → 端口/证书
 add_vless() {
   local t net sec port id flow="" dec=none d path="" ib m tag sid=""
   choose t "传输方式" "RAW" "XHTTP" || return
@@ -730,12 +707,12 @@ add_vless() {
   case $sec in
     reality)
       ask_port port tcp 443 || return
-      [ "$port" != 443 ] && warn "REALITY 监听非 443 端口会增加被封风险，建议使用 443"
-      ask d "伪装站点 ${D}(需支持 TLS 1.3，0 返回)${N}" "addons.mozilla.org"
+      [ "$port" != 443 ] && warn "建议使用 443 端口"
+      ask d "伪装域名 ${D}(TLS 1.3，0 返回)${N}" "addons.mozilla.org"
       [ "$d" = 0 ] && return
       d=${d#*://}; d=${d%%/*}; d=${d%%:*}
-      valid_name "$d" || { err "站点格式无效，请输入域名"; return; }
-      gen_reality || { err "REALITY 密钥生成失败"; return; }
+      valid_name "$d" || { err "域名无效"; return; }
+      gen_reality || { err "REALITY 密钥失败"; return; }
       sid=$(openssl rand -hex 8)
       ;;
     tls)
@@ -744,7 +721,7 @@ add_vless() {
       ;;
     enc)
       choose t "认证方式" "X25519" "ML-KEM-768" || return
-      gen_enc "$t" || { err "vlessenc 生成失败"; return; }
+      gen_enc "$t" || { err "vlessenc 失败"; return; }
       dec=$DEC
       ask_port port tcp 443 || return
       ;;
@@ -754,15 +731,15 @@ add_vless() {
     ask path "XHTTP 路径 ${D}(0 返回)${N}" "/$(openssl rand -hex 4)"
     [ "$path" = 0 ] && return
     [[ $path == /* ]] || path=/$path
-    [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径仅支持字母、数字及 . _ ~ - /"; return; }
+    [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; return; }
   fi
-  # Vision: RAW+TLS/REALITY，或启用 Encryption 时
+  # Vision: RAW+TLS/REALITY 或 Encryption
   if [ "$sec" = enc ] || [ "$net" = raw ]; then flow=xtls-rprx-vision; fi
 
   id=$(cat /proc/sys/kernel/random/uuid)
   tag="vless-$net-$sec-$port"
 
-  # 官方最新文档: users / streamSettings.method / realitySettings.target
+  # 字段: users / streamSettings.method / realitySettings.target
   ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg id "$id" --arg flow "$flow" \
         --arg dec "$dec" --arg net "$net" --argjson sn "$SNIFF" '
     {tag:$tag, port:$port, protocol:"vless",
@@ -827,11 +804,9 @@ menu_add() {
 }
 
 # ── 分享链接 ──
-# 分享链接遵循各协议官方规范:
-#   VLESS  Xray-core 分享链接标准 (XTLS/Xray-core#716)：值均 encodeURIComponent；自签证书用 pcs 固定指纹 (allowInsecure 已移除)
-#   SS     SIP002 / SIP022：2022 系列 userinfo 不做 base64，method/password 百分号编码
-#   Hy2    官方 URI：hysteria2://auth@host:port/?sni=..&insecure=0|1；自签证书须同时附 pinSHA256=叶子证书指纹，正式证书不加 insecure/pin
-link_of() {   # link_of 标签 主机 [备注后缀]   (一次 jq 取出全部字段，按行读入)
+# 分享链接按官方规范: VLESS(pcs) / SS(SIP002/022)
+# SS 2022 不做 base64；Hy2 自签加 insecure+pinSHA256
+link_of() {   # link_of 标签 主机 [备注后缀]
   local tag=$1 host=$2 sfx=${3:-} proto port cred flow sec net path sni sid pbk enc ssm ssp q pin name
   {
     read -r proto; read -r port; read -r cred; read -r flow; read -r sec; read -r net; read -r path
@@ -864,7 +839,7 @@ link_of() {   # link_of 标签 主机 [备注后缀]   (一次 jq 取出全部�
       echo "ss://$(urlenc "$ssm"):$(urlenc "$ssp")@$host:$port#$name" ;;
     hysteria)
       q="sni=$(urlenc "$sni")"
-      # 自签证书须同时附 insecure=1 与 pinSHA256 (叶子证书 SHA-256，64 位小写十六进制)；正式证书由 CA 链校验，不加
+      # 自签: insecure=1 + pinSHA256
       if is_self "$CERTS/$sni.crt"; then
         pin=$(cert_pin "$CERTS/$sni.crt")
         q+="&insecure=1"
@@ -874,7 +849,7 @@ link_of() {   # link_of 标签 主机 [备注后缀]   (一次 jq 取出全部�
   esac
 }
 
-# 显示入站信息与分享链接:  show_link 标签 [new]
+# 显示链接: show_link 标签 [new]
 show_link() {
   local tag=$1 mode desc port mh h hs=() sfx
   IFS=$'\t' read -r mode desc port mh < <(jq -rs --arg t "$tag" "$LMODE_DEF"'(.[1][$t].host // "") as $h | .[0].inbounds[]|select(.tag==$t)|
@@ -894,10 +869,10 @@ show_link() {
   kv 端口 "$port"
   rule
   if [ -n "$mh" ] && ! is_self "$CERTS/$mh.crt"; then
-    hs=("$mh")                                  # 正式证书: 连接地址即域名，单条链接
-  else                                          # 无证书 / 自签证书: 连接地址为服务器 IP (自签域名仅作 SNI)
+    hs=("$mh")                                  # 正式证书: 用域名
+  else                                          # 自签/无证书: 用服务器 IP
     get_ip
-    # shellcheck disable=SC2206  # IP 不含空白与通配符，借分词丢弃空值
+    # shellcheck disable=SC2206  # 借分词去掉空值
     case $mode in v4) hs=($IP4) ;; v6) hs=($IP6) ;; *) hs=($IP4 $IP6) ;; esac
     [ ${#hs[@]} -gt 0 ] || hs=(YOUR_IP)
   fi
@@ -908,18 +883,18 @@ show_link() {
     fi
     say "$(link_of "$tag" "$h" "$sfx")"
   done
-  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书 (SNI: $mh，连接地址为服务器 IP)：VLESS 链接已附证书指纹 (pcs)；Hysteria2 链接已附证书指纹 (pinSHA256)，仍需在客户端允许不安全连接"
-  inf "请在防火墙 / 安全组放行上述端口"
+  [ -n "$mh" ] && is_self "$CERTS/$mh.crt" && warn "自签证书 (SNI: $mh)：链接已附指纹，客户端仍需允许不安全连接"
+  inf "请放行上述端口"
 }
 
-# ── 入站列表 / 删除 ──
+# ── 入站列表/删除 ──
 list_inbounds() {
   local n
   n=$(n_inb)
   if [ "${n:-0}" -eq 0 ]; then inf "暂无入站"; return 1; fi
   jq -r '.inbounds|to_entries[]|"\(.key+1)\t\(.value.tag)"' "$CFG" \
     | while IFS=$'\t' read -r i t; do item "$i" "$t"; done
-  item 0 "返回上级"
+  item 0 "返回"
 }
 
 pick_tag() {   # → PICKED
@@ -946,11 +921,11 @@ menu_del() {
   new=$(jq --arg t "$PICKED" 'del(.inbounds[]|select(.tag==$t))' "$CFG")
   cfg_commit "$new" || return
   meta_del "$PICKED"
-  ok "已删除 $PICKED"
+  ok "已删除"
   reload
 }
 
-# ── 证书 / 服务 / 更新 / 卸载 ──
+# ── 证书/服务/更新/卸载 ──
 menu_cert() {
   local c f d t any used
   while :; do
@@ -971,14 +946,14 @@ menu_cert() {
       2) ask_domain d || continue
          if [ ! -f "$CERTS/$d.crt" ]; then err "证书不存在"; continue; fi
          used=$(jq -r --arg c "$CERTS/$d.crt" '[.inbounds[].streamSettings.tlsSettings.certificates[]?.certificateFile]|index($c)//empty' "$CFG")
-         if [ -n "$used" ]; then err "该证书正被入站使用"; continue; fi
+         if [ -n "$used" ]; then err "证书正被使用"; continue; fi
          if yn "确认删除证书 $d?" n; then
            [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --remove -d "$d" --ecc >/dev/null 2>&1
            rm -rf "$ACME_HOME/${d}_ecc"
-           rm -f "$CERTS/$d.crt" "$CERTS/$d.key"; ok "已删除证书 $d"
+           rm -f "$CERTS/$d.crt" "$CERTS/$d.key"; ok "已删除"
          fi ;;
-      0|q|Q) return ;;
-      *) err "无效选项" ;;
+      0) return ;;
+      *) err "无效" ;;
     esac
   done
 }
@@ -997,20 +972,20 @@ menu_svc() {
       2) svc stop; ok "已停止" ;;
       3) reload ;;
       4) logs_live ;;
-      0|q|Q) return ;;
-      *) err "无效选项" ;;
+      0) return ;;
+      *) err "无效" ;;
     esac
   done
 }
 
-# 更新内核：版本一致时不下载
+# 更新内核 (已是最新则跳过)
 menu_update() {
   local tag
   screen "更新内核"
-  tag=$(latest_tag) || { err "获取最新版本失败，请检查网络"; return; }
+  tag=$(latest_tag) || { err "获取版本失败"; return; }
   refresh_ver
   if [ "$XVER" = "${tag#v}" ]; then
-    ok "已是最新版本 v$XVER"; return
+    ok "已是最新 v$XVER"; return
   fi
   dim "v${XVER:-?} → $tag"
   xray_install "$tag" || return
@@ -1020,17 +995,17 @@ menu_update() {
 
 acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 
-# 严格卸载: 服务、定时任务、目录与数据、(本脚本创建的)用户与组，并逐项验证
+# 彻底卸载并逐项检查
 menu_uninstall() {
   local rmuser=0 rmgroup=0 left=0 p
   screen "卸载程序"
-  yn "确认卸载 Xray-core 并删除全部数据?" n || return
+  yn "确认卸载并删除全部数据?" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
   fi
   svc stop
-  # ACME: 官方卸载 + 兜底清理 crontab 中的残留条目
+  # ACME 清理
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
   if acme_cron; then crontab -l 2>/dev/null | grep -vF "$ACME_HOME" | crontab -; fi
   # 服务文件
@@ -1043,7 +1018,7 @@ menu_uninstall() {
     rm -f /etc/init.d/$SVC /run/$SVC.pid
   fi
   rm -rf "$DIR"
-  # 用户 / 组 (仅当由本脚本创建)
+  # 用户/组 (仅脚本创建的)
   if [ $rmuser = 1 ]; then
     pkill -u "$USR" >/dev/null 2>&1
     if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi
@@ -1051,7 +1026,7 @@ menu_uninstall() {
   if [ $rmgroup = 1 ]; then
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
-  # 验证
+  # 检查
   for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC; do
     [ -e "$p" ] && { warn "残留 $p"; left=1; }
   done
@@ -1063,7 +1038,7 @@ menu_uninstall() {
 }
 
 # ── 主菜单 ──
-# 主界面只显示菜单；子操作若产生结果 (链接、日志等)，等用户确认后再返回并清空
+# 子操作结果需确认后返回
 pause() {
   [ -n "$BUF" ] || return 0
   local _
@@ -1095,8 +1070,8 @@ menu_main() {
       6) menu_svc ;;
       7) menu_update; pause ;;
       8) menu_uninstall ;;
-      0|q|Q) exit 0 ;;
-      *) err "无效选项" ;;
+      0) exit 0 ;;
+      *) err "无效" ;;
     esac
   done
 }
@@ -1104,12 +1079,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请下载后在终端中运行: bash xray-core.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行: bash xray-core.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未检测到 Xray-core，是否立即安装?" y || exit 0
+    yn "未安装 Xray-core，是否安装?" y || exit 0
   fi
   deps
   ensure_user
@@ -1117,7 +1092,7 @@ main() {
     xray_install || exit 1
     cfg_init
     svc_write
-    ok "安装完成，下一步请新增入站"
+    ok "安装完成，请新增入站"
   else
     cfg_init
     refresh_ver
@@ -1125,4 +1100,4 @@ main() {
   menu_main
 }
 
-[ "${BASH_SOURCE[0]:-$0}" = "$0" ] && main "$@"
+main "$@"
