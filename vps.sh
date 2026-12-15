@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  command -v apk >/dev/null 2>&1 && apk add --no-cache bash >/dev/null 2>&1
+  command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"
+  echo "需要 bash" >&2
+  exit 1
+fi
+umask 077
+shopt -s lastpipe
+export DEBIAN_FRONTEND=noninteractive
 #==============================================================================
 # VPS 综合管理工具
 # 系统优化 + SSH 密钥管理 + Fail2Ban + SSH 安全配置
@@ -10,55 +19,74 @@
 # 全局变量仅保存检测结果或跨函数事务备份；cleanup_runtime 负责未提交事务回滚。
 #------------------------------------------------------------------------------
 
-# ── 终端样式 ──────────────────────────────────────────────────────────
-B=$'\e[1m' D=$'\e[2m' G=$'\e[32m' R=$'\e[31m' Y=$'\e[33m' C=$'\e[36m' N=$'\e[0m'
+# ── UI ──
+if [ -t 1 ]; then
+  B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; C=$'\e[36m'; N=$'\e[0m'
+else
+  B=; D=; G=; R=; Y=; C=; N=
+fi
+BUF=
+HRS=
 
-cls() { clear 2>/dev/null || true; }
-
-info() { printf "${D}[信息]${N} %s\n" "$*"; }
-note() { printf "${C}[注意]${N} %s\n" "$*"; }
-warn() { printf "${Y}[警告]${N} %s\n" "$*"; }
-ok() { printf "${G}[正确]${N} %s\n" "$*"; }
-err() { printf "${R}[错误]${N} %s\n" "$*" >&2; }
-
-pause() {
-  read -rsp $'按回车返回…' _ || true
-  echo
-}
-
-title() {
-  header
-  printf "${C}▸${N} ${B}%s${N}\n" "$1"
-}
-
-bye() {
-  cls
-  info "$1"
-  exit 0
-}
-
+cls() { printf '\033[H\033[2J'; }
+mkhr() { local i; HRS=; for ((i = 0; i < $1; i++)); do HRS+=─; done; }
+hr() { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
+say() { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
+ok() { say "$G✓$N $*"; }
+err() { say "$R✗$N $*"; }
+warn() { say "$Y!$N $*"; }
+dim() { printf '%s%s%s\n' "$D" "$*" "$N"; }
+row() { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }
+bad() { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }
+info() { say "$D›$N $*"; }
+note() { say "$C!$N $*"; }
 is_q() { [[ "${1:-}" =~ ^[Qq]$ ]]; }
 
-sleep_frac() { sleep "$1" 2>/dev/null || sleep 1; }
+item() {
+  if [ -n "${3:-}" ]; then printf '%s%s %s%s\n' "$3" "$1" "$2" "$N"
+  else printf '%s%s%s %s\n' "$C" "$1" "$N" "$2"; fi
+}
 
-read_menu_choice() {
-  local prompt="$1" valid="$2" value
-  while true; do
-    read -rp "$prompt" value || return 1
-    if [[ "$value" =~ $valid ]]; then
-      REPLY="$value"
-      return 0
-    fi
-    printf '\033[1A\r\033[2K'
-    transient_error "无效输入，请重试。"
+ask() {
+  local _d=${3:-} _r
+  read -r -p "${C}›${N} $2${_d:+ ${D}[$_d]${N}}: " _r || exit 0
+  printf -v "$1" '%s' "${_r:-$_d}"
+}
+
+yn() {
+  local d=${2:-y} r h
+  [ "$d" = y ] && h='Y/n' || h='y/N'
+  read -r -p "${C}›${N} $1 ${D}[$h]${N}: " r || exit 0
+  r=${r:-$d}; [[ $r == [Yy]* ]]
+}
+
+choose() {
+  local __v=$1 __t=$2 __i=1 __c __o; shift 2
+  dim "$__t"
+  for __o in "$@"; do item "$__i" "$__o"; __i=$((__i + 1)); done
+  item 0 "返回"
+  while :; do
+    ask __c "选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    __c=$((10#$__c))
+    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    [ "$__c" -eq 0 ] && return 1
+    printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-transient_error() {
-  printf '\r\033[2K%s[错误]%s %s' "$R" "$N" "$*" >&2
-  sleep_frac 0.8
-  printf '\r\033[2K' >&2
+sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+
+pause() {
+  local _
+  read -r -p "${D}按回车返回${N}" _ || exit 0
+  BUF=
 }
+
+bye() { cls; info "$1"; exit 0; }
+
+sleep_frac() { sleep "$1" 2>/dev/null || sleep 1; }
+transient_error() { bad "$*"; }
 
 # 补齐 su 切换 root 时可能缺失的 sbin 路径
 for _p in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
@@ -104,7 +132,6 @@ SSHD_CONF_DIR="/etc/ssh/sshd_config.d"
 SSH_SOCKET_DROPIN_DIR="/etc/systemd/system/ssh.socket.d"
 SSH_SOCKET_DROPIN_FILE="${SSH_SOCKET_DROPIN_DIR}/99-vps-port.conf"
 SYSCTL_CONF_FILE="/etc/sysctl.d/99-vps-tools.conf"
-SYSCTL_LEGACY_FILE="/etc/sysctl.conf"
 
 PKG_MGR=""
 INIT_SYS=""
@@ -131,8 +158,6 @@ FIREWALL_RULE_ADDED=0
 FIREWALL_PORT=""
 SYSCTL_BACKUP_FILE=""
 SYSCTL_BACKUP_MISSING=0
-SYSCTL_LEGACY_BACKUP_FILE=""
-SYSCTL_LEGACY_BACKUP_MISSING=0
 ZRAM_CONFIG_FILE=""
 ZRAM_CONFIG_BACKUP=""
 ZRAM_CONFIG_MISSING=0
@@ -188,7 +213,7 @@ cleanup_runtime() {
   if [ -n "${FIREWALL_BACKEND:-}" ] && [ "${FIREWALL_RULE_ADDED:-0}" -eq 1 ]; then
     rollback_firewall_rule "${FIREWALL_BACKEND}" "${FIREWALL_PORT:-}" >/dev/null 2>&1 || true
   fi
-  if [ -n "${ZRAM_CONFIG_BACKUP:-}" ] || [ -n "${SYSCTL_BACKUP_FILE:-}" ] || [ -n "${SYSCTL_LEGACY_BACKUP_FILE:-}" ]; then
+  if [ -n "${ZRAM_CONFIG_BACKUP:-}" ] || [ -n "${SYSCTL_BACKUP_FILE:-}" ]; then
     restore_zram_config >/dev/null 2>&1 || true
     restore_sysctl_conf >/dev/null 2>&1 || true
     apply_managed_sysctl >/dev/null 2>&1 || true
@@ -206,7 +231,6 @@ if [ "${VPS_TOOL_LIBRARY_ONLY:-0}" != "1" ]; then
   fi
   HOME=/root
   export HOME
-  umask 077
   trap 'cleanup_runtime' EXIT
   trap 'exit 130' INT TERM
 
@@ -264,17 +288,13 @@ detect_pkg_mgr() {
 }
 
 detect_init() {
-  if command -v systemctl &>/dev/null && { [ -d /run/systemd/system ] || systemctl show-environment >/dev/null 2>&1; }; then
+  if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
     INIT_SYS="systemd"
-  elif command -v rc-service &>/dev/null || [ -d /run/openrc ] || [ -d /etc/init.d ]; then
-    if command -v rc-service &>/dev/null || [ -d /run/openrc ]; then
-      INIT_SYS="openrc"
-    elif command -v service &>/dev/null; then
-      INIT_SYS="sysvinit"
-    else INIT_SYS="unknown"; fi
-  elif command -v service &>/dev/null || [ -x /sbin/init ]; then
-    INIT_SYS="sysvinit"
-  else INIT_SYS="unknown"; fi
+  elif command -v rc-service &>/dev/null && [ -d /run/openrc ]; then
+    INIT_SYS="openrc"
+  else
+    INIT_SYS="unknown"
+  fi
 }
 
 detect_ssh_log() {
@@ -286,7 +306,7 @@ detect_ssh_log() {
 
 #------------------------------------------------------------------------------
 # 第 3 层：平台适配器——服务管理
-# 调用方使用统一的 svc_* 接口，不直接依赖 systemd/OpenRC/SysVinit。
+# 调用方使用统一的 svc_* 接口，不直接依赖 systemd/OpenRC。
 #------------------------------------------------------------------------------
 # ============ 服务管理抽象 ============
 svc_action() {
@@ -294,7 +314,6 @@ svc_action() {
   case "$INIT_SYS" in
     systemd) command -v systemctl &>/dev/null && systemctl "$action" "$service" 9>&- 2>/dev/null ;;
     openrc) command -v rc-service &>/dev/null && rc-service "$service" "$action" 9>&- 2>/dev/null ;;
-    sysvinit) command -v service &>/dev/null && service "$service" "$action" 9>&- 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -305,7 +324,6 @@ svc_enable() {
   case "$INIT_SYS" in
     systemd) systemctl enable "$1" 9>&- 2>/dev/null ;;
     openrc) rc-update add "$1" default 9>&- 2>/dev/null ;;
-    sysvinit) update-rc.d "$1" defaults 9>&- 2>/dev/null || chkconfig "$1" on 9>&- 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -313,7 +331,6 @@ svc_disable() {
   case "$INIT_SYS" in
     systemd) systemctl disable "$1" 9>&- 2>/dev/null ;;
     openrc) rc-update del "$1" default 9>&- 2>/dev/null ;;
-    sysvinit) update-rc.d -f "$1" remove 9>&- 2>/dev/null || chkconfig "$1" off 9>&- 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -470,37 +487,6 @@ pkg_reinstall() {
   esac
 }
 
-# 检测 EOL 系统（仅用于提示，不自动修改配置）
-check_eol_system() {
-  case "$OS_ID" in
-    debian)
-      case "$OS_VER" in
-        8 | 9 | 10)
-          warn "检测到 Debian ${OS_VER}，该系统已停止官方支持。"
-          echo -e "${Y}apt 源可能已失效，导致无法正常安装软件。${N}"
-          echo -e "${Y}如果安装失败，可将 /etc/apt/sources.list 改为 archive 源：${N}"
-          local codename=""
-          case "$OS_VER" in
-            8) codename="jessie" ;;
-            9) codename="stretch" ;;
-            10) codename="buster" ;;
-          esac
-          if [ -n "$codename" ]; then
-            echo -e "${C}示例：${N}"
-            echo -e "deb http://archive.debian.org/debian ${codename} main contrib non-free"
-            echo -e "deb http://archive.debian.org/debian ${codename}-updates main contrib non-free"
-            echo -e "${C}修改后执行：apt update${N}"
-          fi
-          ;;
-      esac
-      ;;
-  esac
-}
-
-#------------------------------------------------------------------------------
-# 第 4 层：配置事务原语
-# 各功能显式执行 backup -> 修改/校验 -> commit 或 restore，不绕过事务接口。
-#------------------------------------------------------------------------------
 atomic_write_file() {
   local file="$1" default_mode="${2:-}" mode="" owner=""
   local dir tmp
@@ -791,12 +777,6 @@ _sshd_vals_from_dump() {
   printf '%s\n' "$dump" | awk -v key="${key,,}" 'tolower($1) == key {print $2}'
 }
 
-sshd_supports_opt() {
-  local key="${1,,}" parsed
-  parsed=$(_sshd_dump_config) || return 1
-  printf '%s\n' "$parsed" | grep -qi "^${key}[[:space:]]"
-}
-
 get_sshd_config_val() {
   local key="$1" val="" parsed
   parsed=$(_sshd_dump_config) || return 1
@@ -916,13 +896,14 @@ restart_sshd() {
   local restart_ok=1
   if [ "$INIT_SYS" = "systemd" ]; then
     systemctl daemon-reload &>/dev/null || true
-    local ssh_unit="" socket_active=0
+    local ssh_unit="" socket_active=0 units
+    units=$(systemctl list-unit-files 2>/dev/null)
     is_ssh_socket_managed && socket_active=1
-    if systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.service'; then
+    if grep -q '^ssh\.service' <<<"$units"; then
       ssh_unit="ssh.service"
-    elif systemctl list-unit-files 2>/dev/null | grep -q '^sshd\.service'; then
+    elif grep -q '^sshd\.service' <<<"$units"; then
       ssh_unit="sshd.service"
-    elif systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.socket'; then
+    elif grep -q '^ssh\.socket' <<<"$units"; then
       ssh_unit="ssh.socket"
     fi
     if [ "$socket_active" -eq 1 ]; then
@@ -940,10 +921,7 @@ restart_sshd() {
   elif [ "$INIT_SYS" = "openrc" ]; then
     svc_restart sshd && restart_ok=0
   else
-    svc_restart sshd 2>/dev/null && restart_ok=0
-    if [ "$restart_ok" -ne 0 ]; then
-      svc_restart ssh 2>/dev/null && restart_ok=0
-    fi
+    err "不支持的服务管理器: $INIT_SYS"
   fi
 
   if [ "$restart_ok" -eq 0 ]; then
@@ -972,7 +950,7 @@ check_dependencies() {
   fi
   if [ "${#pkgs[@]}" -gt 0 ]; then
     warn "需要安装依赖: ${pkgs[*]}"
-    read -rp "${C}[注意]${N} 现在安装这些依赖吗？(Y/n，q=取消): " install_confirm
+    read -rp "${C}›${N} 现在安装这些依赖吗？[Y/n]: " install_confirm
     if [[ -n "$install_confirm" && ! "$install_confirm" =~ ^[Yy]$ ]]; then
       err "未安装依赖，退出管理工具。"
       return 1
@@ -1175,11 +1153,16 @@ _f2b_read_kv() {
         BEGIN { in_block=0; result="" }
         $0 ~ "^[[:space:]]*\\[" t "\\][[:space:]]*([#;].*)?$" { in_block=1; next }
         /^[[:space:]]*\[/ { in_block=0 }
-        in_block && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
-            value=$0
-            sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "", value)
-            sub(/[[:space:]]+$/, "", value)
-            result = value
+        in_block && index($0, "=") > 0 {
+            line=$0
+            sub(/^[[:space:]]*/, "", line)
+            kk=line
+            sub(/[[:space:]]*=.*$/, "", kk)
+            if (kk == k) {
+                sub(/^[^=]*=[[:space:]]*/, "", line)
+                sub(/[[:space:]]*([#;].*)?$/, "", line)
+                result = line
+            }
         }
         END { if (result != "") print result }
     ' "$JAIL_CONF"
@@ -1310,9 +1293,9 @@ restart_f2b() {
   fi
   err "Fail2Ban 重启超时或失败。"
   if [ "$INIT_SYS" = "systemd" ]; then
-    echo -e "${Y}请手动运行 'journalctl -u fail2ban -n 50' 排查错误。${N}"
+    warn "请手动运行 journalctl -u fail2ban -n 50 排查错误"
   else
-    echo -e "${Y}请手动检查 '${LOG_FILE}' 排查错误。${N}"
+    warn "请手动检查 ${LOG_FILE} 排查错误"
   fi
   return 1
 }
@@ -1324,11 +1307,11 @@ get_fail2ban_status() {
   if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
     local count
     count=$(fail2ban-client status "$TARGET_JAIL" 2>/dev/null | grep -i "Currently banned" | awk '{print $NF}')
-    echo -e "${G}防护中 (已封禁${count:-0} IP)${N}"
+    printf "%b\n" "${G}防护中 (已封禁${count:-0} IP)${N}"
   elif command -v fail2ban-client >/dev/null 2>&1; then
-    echo -e "${Y}已安装 / 已停止${N}"
+    printf "%b\n" "${Y}已安装 / 已停止${N}"
   else
-    echo -e "${Y}未安装${N}"
+    printf "%b\n" "${Y}未安装${N}"
   fi
 }
 
@@ -1427,7 +1410,7 @@ migrate_f2b_increment() {
             in_target = (header == "[" t "]")
             print; next
         }
-        in_target && /^[[:space:]]*(bantime\.(increment|factor|maxtime))[[:space:]=]/ { next }
+        in_target && /^[[:space:]]*(bantime\.(increment|factor|maxtime)|dbfile|dbpurgeage)[[:space:]=]/ { next }
         { print }
     ' "$JAIL_CONF" >"$tmpf" || ! atomic_write_file "$JAIL_CONF" 644 <"$tmpf"; then
     rm -f "$tmpf"
@@ -1485,7 +1468,7 @@ check_f2b_install() {
   hash -r 2>/dev/null
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     warn "未检测到 Fail2Ban 服务。"
-    read -rp "${C}[注意]${N} 是否立即安装 Fail2Ban？(y/N，q=取消): " install_confirm
+    read -rp "${C}›${N} 是否立即安装 Fail2Ban？[y/N]: " install_confirm
     [[ ! "$install_confirm" =~ ^[Yy]$ ]] && {
       warn "已取消安装。"
       return 1
@@ -1501,16 +1484,14 @@ check_f2b_install() {
     fi
 
     if ! command -v fail2ban-client >/dev/null 2>&1; then
-      err "Fail2Ban 安装失败"
-      check_eol_system
-      echo -e "${Y}请先解决软件源问题，然后重新运行本脚本。${N}"
+      err "Fail2Ban 安装失败，请检查软件源"
       sleep 1
       return 1
     fi
 
     if [ ! -d "/etc/fail2ban" ]; then
       err "/etc/fail2ban 目录不存在，安装可能不完整"
-      echo -e "${Y}请检查 Fail2Ban 是否安装成功：dpkg -l | grep fail2ban${N}"
+      warn "请检查 Fail2Ban 是否安装成功：dpkg -l | grep fail2ban"
       sleep 1
       return 1
     fi
@@ -1559,13 +1540,9 @@ check_f2b_install() {
   # 已安装 fail2ban-client，但 /etc/fail2ban 目录缺失 = 残缺安装
   if [ ! -d "/etc/fail2ban" ]; then
     err "Fail2Ban 处于残缺状态：命令存在但 /etc/fail2ban 目录缺失"
-    echo -e "${Y}可能是之前的卸载操作没有清理干净。${N}"
-    printf "${C}1${N}  尝试修复（重新安装 Fail2Ban 以重建配置目录）\n"
-    printf "${C}2${N}  强制卸载 Fail2Ban 残留\n"
-    printf "${C}0${N}  返回\n"
-    read_menu_choice "> " '^(0|1|2|[qQ])$' || return 1
-    f2b_fix_opt="$REPLY"
-    if is_q "$f2b_fix_opt" || [ "$f2b_fix_opt" = "0" ]; then return 1; fi
+    screen "Fail2Ban 修复"
+    dim "可能是之前的卸载操作没有清理干净"
+    choose f2b_fix_opt "请选择操作" "重新安装修复" "强制卸载残留" || return 1
     case "$f2b_fix_opt" in
       1)
         ok "正在重新安装 Fail2Ban..."
@@ -1738,7 +1715,7 @@ check_f2b_install() {
         ok "Fail2Ban 已启动并加载新配置。"
       else
         err "Fail2Ban 启动超时或失败。"
-        [ "$INIT_SYS" = "systemd" ] && echo -e "${Y}请手动运行 'journalctl -u fail2ban -n 50' 排查错误。${N}" || echo -e "${Y}请手动检查 '${LOG_FILE}' 排查错误。${N}"
+        if [ "$INIT_SYS" = "systemd" ]; then warn "请手动运行 journalctl -u fail2ban -n 50 排查错误"; else warn "请手动检查 ${LOG_FILE} 排查错误"; fi
         f2b_apply_ok=0
       fi
     fi
@@ -1751,7 +1728,8 @@ check_f2b_install() {
         ok "Fail2Ban 已启动。"
       else
         err "Fail2Ban 启动超时或失败。"
-        [ "$INIT_SYS" = "systemd" ] && echo -e "${Y}请手动运行 'journalctl -u fail2ban -n 50' 排查错误。${N}" || echo -e "${Y}请手动检查 '${LOG_FILE}' 排查错误。${N}"
+        [ "$INIT_SYS" = "systemd" ] && dim "journalctl -u fail2ban -n 50" || dim "检查 ${LOG_FILE}"
+        f2b_apply_ok=0
       fi
     fi
   fi
@@ -1784,7 +1762,7 @@ remove_fail2ban_fallback_files() {
 uninstall_f2b() {
   local confirm="" del_conf=""
   warn "即将卸载 Fail2Ban 及其配置！"
-  read -rp "${C}[注意]${N} 确认卸载吗？(y/N，q=取消): " confirm
+  read -rp "${C}›${N} 确认卸载吗？[y/N]: " confirm
   [[ ! "$confirm" =~ ^[Yy]$ ]] && {
     ok "已取消卸载。"
     sleep 1
@@ -1804,7 +1782,7 @@ uninstall_f2b() {
   # 再兜底：仅删除已知的 Fail2Ban 二进制文件名。
   remove_fail2ban_fallback_files
   hash -r 2>/dev/null
-  read -rp "${C}[注意]${N} 是否同时删除配置目录 /etc/fail2ban？(y/N，q=取消): " del_conf
+  read -rp "${C}›${N} 是否同时删除配置目录 /etc/fail2ban？[y/N]: " del_conf
   [[ "$del_conf" =~ ^[Yy]$ ]] && {
     rm -rf /etc/fail2ban
     ok "已删除 /etc/fail2ban"
@@ -1818,11 +1796,11 @@ change_f2b_param() {
   local name=$1 key=$2 type=$3
   local current new_val=""
   current=$(get_f2b_conf "$key")
-  info "正在修改: ${C}${name}${N}"
-  echo -e "当前值: ${G}$(fmt_f2b_unit "$current" "$type")${N}"
-  [ "$type" == "time" ] && echo -e "${D}(支持后缀: s=秒, m=分, h=小时, d=天)${N}"
+  screen "Fail2Ban · ${name}"
+  row "当前值" "${G}$(fmt_f2b_unit "$current" "$type")${N}"
+  [ "$type" == "time" ] && dim "(支持后缀: s=秒, m=分, h=小时, d=天)"
   while true; do
-    read -rp "${C}[注意]${N} 请输入新值（留空或输入 q 取消）： " new_val || return
+    read -rp "${C}›${N} 请输入新值 (留空/q 取消): " new_val || return
     is_q "$new_val" && return
     [ -z "$new_val" ] && return
     if [ "$type" == "time" ] && validate_time "$new_val"; then break; fi
@@ -1856,16 +1834,16 @@ change_f2b_param() {
 
 toggle_f2b_service() {
   local confirm=""
-  printf "${C}▸${N} ${B}服务开关${N}\n"
+  screen "Fail2Ban 服务开关"
   if fail2ban-client ping >/dev/null 2>&1; then
-    read -rp "${C}[注意]${N} 是否停止并禁用 Fail2Ban？(y/N，q=取消): " confirm
+    read -rp "${C}›${N} 是否停止并禁用 Fail2Ban？[y/N]: " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] && {
       svc_stop fail2ban
       svc_disable fail2ban
       warn "服务已停止。"
     }
   else
-    read -rp "${C}[注意]${N} 是否启用并启动 Fail2Ban？(y/N，q=取消): " confirm
+    read -rp "${C}›${N} 是否启用并启动 Fail2Ban？[y/N]: " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
       svc_enable fail2ban
       svc_start fail2ban
@@ -1881,13 +1859,18 @@ toggle_f2b_service() {
 }
 
 unban_f2b_ip() {
-  printf "${C}▸${N} ${B}手动解封 IP${N}\n"
+  if ! fail2ban-client ping >/dev/null 2>&1; then
+    err "Fail2Ban 服务未运行。"
+    sleep 1
+    return 1
+  fi
+  screen "Fail2Ban 手动解封"
   local banned_list target_ip=""
   banned_list=$(fail2ban-client status "$TARGET_JAIL" 2>/dev/null | grep "Banned IP list" | awk -F':' '{print $2}' | sed 's/^[ \t]*//')
   [ -z "$banned_list" ] && banned_list="无"
-  echo -e "当前被封禁列表: ${Y}${banned_list}${N}"
+  row "当前封禁" "${Y}${banned_list}${N}"
   while true; do
-    read -rp "${C}[注意]${N} 输入要解封的 IP（留空或输入 q 取消）： " target_ip || return 1
+    read -rp "${C}›${N} 输入要解封的 IP (留空/q 取消): " target_ip || return 1
     [ -z "$target_ip" ] && return
     is_q "$target_ip" && return
     if validate_ip_or_cidr "$target_ip"; then
@@ -1914,7 +1897,7 @@ validate_ip_or_cidr() {
     [[ "$after_slash" != */* ]] || return 1
     address="${value%%/*}"
     prefix="${value##*/}"
-    [[ "$prefix" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    [[ "$prefix" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
   fi
   [ -n "$address" ] || return 1
   if [[ "$address" == *:* ]]; then
@@ -1961,13 +1944,13 @@ validate_ip_or_cidr() {
 }
 
 add_f2b_whitelist() {
-  printf "${C}▸${N} ${B}白名单管理${N}\n"
+  screen "Fail2Ban 白名单"
   local current_list current_ip input_ip="" op="add" target_ip="" new_list=""
   current_list=$(get_f2b_conf "ignoreip")
-  echo -e "当前白名单: ${Y}${current_list:-继承全局或无}${N}"
+  row "当前白名单" "${Y}${current_list:-继承全局或无}${N}"
   current_ip=$(echo "${SSH_CLIENT:-}" | awk '{print $1}')
   while true; do
-    read -rp "${C}[注意]${N} 输入放行 IP（回车默认当前连接 IP，输入 -IP 移除，q=取消）： " input_ip || return
+    read -rp "${C}›${N} 输入放行 IP (回车=当前IP，-IP=移除，q=取消): " input_ip || return
     is_q "$input_ip" && return
     if [[ "$input_ip" == -* ]]; then
       op="del"
@@ -2002,6 +1985,7 @@ add_f2b_whitelist() {
       sleep 1
       return
     fi
+    current_list=$(printf '%s' "$current_list" | tr ',' ' ')
     if [ -z "$current_list" ]; then
       new_list="$target_ip"
     else
@@ -2029,12 +2013,15 @@ add_f2b_whitelist() {
 }
 
 view_f2b_logs() {
-  title "Fail2Ban 审计日志 (最近 20 条)"
+  screen "Fail2Ban 审计日志"
   local out=""
   if [ "$INIT_SYS" = "systemd" ] && command -v journalctl &>/dev/null; then
     out=$(journalctl -u fail2ban --no-pager -n 200 2>/dev/null | grep -E '(^|[^[:alnum:]_])(Ban|Unban)([^[:alnum:]_]|$)' | tail -n 20)
   elif [ -f "$LOG_FILE" ]; then
     out=$(grep -E '(^|[^[:alnum:]_])(Ban|Unban)([^[:alnum:]_]|$)' "$LOG_FILE" 2>/dev/null | tail -n 20)
+    if [ -z "$out" ] && [ "$OS_ID" = "alpine" ] && [ -f /var/log/messages ]; then
+      out=$(grep -E 'fail2ban\.' /var/log/messages 2>/dev/null | grep -E '(^|[^[:alnum:]_])(Ban|Unban)([^[:alnum:]_]|$)' | tail -n 20)
+    fi
   elif [ "$OS_ID" = "alpine" ] && [ -f /var/log/messages ]; then
     out=$(grep -E 'fail2ban\.' /var/log/messages 2>/dev/null | grep -E '(^|[^[:alnum:]_])(Ban|Unban)([^[:alnum:]_]|$)' | tail -n 20)
   else
@@ -2061,15 +2048,14 @@ menu_f2b_exponential() {
     max=$(get_f2b_conf "bantime.maxtime")
     local S_INC
     [ "$inc" == "true" ] && S_INC="${G}启用${N}" || S_INC="${Y}禁用${N}"
-    title "指数封禁设置（针对 sshd）"
-    printf "${D}对重复犯错的恶意 IP，封禁时间按设定系数成倍递增${N}\n"
-    printf "${C}1${N}  递增模式开关   [%b]\n" "$S_INC"
-    printf "${C}2${N}  增长系数       [${Y}%s${N}]\n" "$(fmt_f2b_unit "$fac" "factor")"
-    printf "${C}3${N}  封禁上限       [${Y}%s${N}]\n" "$(fmt_f2b_unit "$max" "time")"
-    printf "${C}0${N}  返回\n"
-    read_menu_choice "> " '^(0|1|2|3|[qQ])$' || return
-    sc="$REPLY"
-    if is_q "$sc" || [ "$sc" = "0" ]; then return; fi
+    screen "指数封禁设置"
+    dim "重复违规时按系数递增封禁时间"
+    item 1 "递增模式   [${S_INC}]"
+    item 2 "增长系数   [${Y}$(fmt_f2b_unit "$fac" "factor")${N}]"
+    item 3 "封禁上限   [${Y}$(fmt_f2b_unit "$max" "time")${N}]"
+    hr
+    sel sc 返回
+    if is_q "$sc" || [ "${sc:-0}" = "0" ]; then return; fi
     case "$sc" in
       1)
         local ns
@@ -2105,20 +2091,19 @@ manage_fail2ban_menu() {
     VAL_MAX=$(get_f2b_conf "maxretry")
     VAL_BAN=$(get_f2b_conf "bantime")
     VAL_FIND=$(get_f2b_conf "findtime")
-    title "Fail2Ban 防护管理 · $(get_fail2ban_status)"
-    printf "${C}1${N}  最大重试次数   [${Y}%s${N}]\n" "${VAL_MAX:-默认}"
-    printf "${C}2${N}  初始封禁时间   [${Y}%s${N}]\n" "$(fmt_f2b_unit "${VAL_BAN:-默认}" "time")"
-    printf "${C}3${N}  检测时间窗口   [${Y}%s${N}]\n" "$(fmt_f2b_unit "${VAL_FIND:-默认}" "time")"
-    printf "${C}4${N}  手动解封 IP\n"
-    printf "${C}5${N}  IP 白名单管理\n"
-    printf "${C}6${N}  查看封禁日志\n"
-    printf "${C}7${N}  指数递增封禁设置\n"
-    printf "${C}8${N}  启用 / 停止 服务\n"
-    printf "${C}9${N}  ${R}卸载 Fail2Ban${N}\n"
-    printf "${C}0${N}  返回\n"
-    read_menu_choice "> " '^([0-9]|[qQ])$' || return
-    choice="$REPLY"
-    if is_q "$choice" || [ "$choice" = "0" ]; then return; fi
+    screen "Fail2Ban 防护管理 · $(get_fail2ban_status)"
+    item 1 "最大重试次数   [${Y}${VAL_MAX:-默认}${N}]"
+    item 2 "初始封禁时间   [${Y}$(fmt_f2b_unit "${VAL_BAN:-默认}" "time")${N}]"
+    item 3 "检测时间窗口   [${Y}$(fmt_f2b_unit "${VAL_FIND:-默认}" "time")${N}]"
+    item 4 "手动解封 IP"
+    item 5 "IP 白名单管理"
+    item 6 "查看封禁日志"
+    item 7 "指数递增封禁设置"
+    item 8 "启用 / 停止 服务"
+    item 9 "卸载 Fail2Ban" "$R"
+    hr
+    sel choice 返回
+    if is_q "$choice" || [ "${choice:-0}" = "0" ]; then return; fi
     case "$choice" in
       1) change_f2b_param "最大重试次数" "maxretry" "int" ;;
       2) change_f2b_param "初始封禁时长" "bantime" "time" ;;
@@ -2160,33 +2145,33 @@ show_status() {
   f2b_stat=$(get_fail2ban_status)
   key_count=$(count_authorized_keys)
 
-  printf "${B}SSH 安全配置状态${N}\n"
-  echo -e "系统架构 : ${G}${OS_SHORT} ${OS_VER}${N}"
+  printf '%sSSH 安全配置%s\n' "$B" "$N"
+  row "系统架构" "${G}${OS_SHORT} ${OS_VER}${N}"
   if [[ "${pubkey_auth,,}" == "yes" ]]; then
     if [ "$key_count" -gt 0 ]; then
-      echo -e "密钥登录 : ${G}已启用 (${key_count} 把公钥)${N}"
+      row "密钥登录" "${G}已启用 (${key_count} 把公钥)${N}"
     else
-      echo -e "密钥登录 : ${Y}已启用 (但无公钥，无法密钥登录)${N}"
+      row "密钥登录" "${Y}已启用 (但无公钥)${N}"
     fi
   else
-    echo -e "密钥登录 : ${Y}已禁用${N}"
+    row "密钥登录" "${Y}已禁用${N}"
   fi
   if [[ "${pwd_auth,,}" == "no" ]]; then
     if [[ "${kbd_auth,,}" == "yes" ]]; then
-      echo -e "密码登录 : ${Y}常规密码已禁用，但 KbdInteractiveAuthentication=yes 仍允许交互认证${N}"
+      row "密码登录" "${Y}常规密码已禁用，但 KbdInteractive=yes 仍允许交互认证${N}"
     else
-      echo -e "密码登录 : ${G}已禁用 (PasswordAuthentication no)${N}"
+      row "密码登录" "${G}已禁用${N}"
     fi
-  elif [[ "${root_login,,}" =~ ^(no|prohibit-password|without-password)$ ]]; then
-    echo -e "密码登录 : ${Y}已启用 (但 PermitRootLogin=${root_login}，root 无法密码登录)${N}"
+  elif [[ "${root_login,,}" =~ ^(no|prohibit-password)$ ]]; then
+    row "密码登录" "${Y}已启用 (PermitRootLogin=${root_login}，root 无法密码登录)${N}"
   else
-    echo -e "密码登录 : ${Y}已启用 (推荐配置密钥后禁用)${N}"
+    row "密码登录" "${Y}已启用 (建议配置密钥后禁用)${N}"
   fi
   if [[ "${root_login,,}" == "no" ]]; then
-    echo -e "Root 登录: ${Y}已禁止 (PermitRootLogin no，root 无法直接登录)${N}"
+    row "Root 登录" "${Y}已禁止${N}"
   fi
-  echo -e "Fail2Ban : ${f2b_stat}"
-  echo -e "SSH 端口 : ${C}${port}${N}"
+  row "Fail2Ban" "${f2b_stat}"
+  row "SSH 端口" "${C}${port}${N}"
 }
 
 # ============ 密钥生成 ============
@@ -2198,7 +2183,7 @@ generate_vps_keypair() {
 
   if [ -f "$key_file" ] || [ -f "$pub_file" ] || [ -f "${key_file}.pub" ]; then
     warn "检测到已有同名密钥。覆盖前请确认旧私钥已备份。"
-    read -rp "${C}[注意]${N} 确认覆盖现有 VPS 密钥文件吗？(y/N，q=取消): " overwrite_confirm
+    read -rp "${C}›${N} 确认覆盖现有 VPS 密钥文件吗？[y/N]: " overwrite_confirm
     [[ "$overwrite_confirm" =~ ^[Yy]$ ]] || return 1
   fi
   init_ssh_dir || {
@@ -2280,7 +2265,7 @@ generate_vps_keypair() {
   printf "${G}${B}公钥（可上传到 GitHub）：${N}\n"
   printf "${G}%s${N}\n" "$pub_content"
 
-  read -rp "${C}[注意]${N} 确认已保存/下载密钥，是否立即删除 VPS 上的暂存密钥文件？(y/N，q=取消): " rm_confirm
+  read -rp "${C}›${N} 确认已保存/下载密钥，是否立即删除 VPS 上的暂存密钥文件？[y/N]: " rm_confirm
   if [[ "$rm_confirm" =~ ^[Yy]$ ]]; then
     rm -f "$key_file" "$pub_file"
     ok "已成功删除 VPS 上的暂存密钥文件。"
@@ -2298,13 +2283,13 @@ toggle_pubkey_login() {
   fi
 
   if [[ "${current,,}" == "no" ]]; then
-    echo -e "当前密钥登录已${G}禁用${N}。"
+    row "密钥登录" "${G}已禁用${N}"
     local key_count
     key_count=$(count_authorized_keys)
     if [ "$key_count" -eq 0 ]; then
       note "当前 authorized_keys 中还没有公钥，启用后仍需先添加公钥才能通过密钥登录。"
     fi
-    read -rp "${C}[注意]${N} 是否要启用密钥登录？(y/N，q=取消): " confirm
+    read -rp "${C}›${N} 是否要启用密钥登录？[y/N]: " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
       ssh_config_apply "PubkeyAuthentication=yes" \
         && ok "密钥登录已成功启用"
@@ -2322,14 +2307,14 @@ toggle_pubkey_login() {
     fi
     if [[ "${pwd_auth,,}" == "no" ]]; then
       warn "检测到密码登录已禁用，禁用密钥登录后你将无法登录此 VPS！"
-      read -rp "${C}[注意]${N} 确认仍然要禁用密钥登录吗？(y/N，q=取消): " confirm_risky
+      read -rp "${C}›${N} 确认仍然要禁用密钥登录吗？[y/N]: " confirm_risky
       [[ ! "$confirm_risky" =~ ^[Yy]$ ]] && {
         ok "已取消操作。"
         sleep 1
         return
       }
     else
-      read -rp "${C}[注意]${N} 确认禁用密钥登录吗？(y/N，q=取消): " confirm
+      read -rp "${C}›${N} 确认禁用密钥登录吗？[y/N]: " confirm
       [[ ! "$confirm" =~ ^[Yy]$ ]] && {
         ok "已取消操作。"
         sleep 1
@@ -2382,18 +2367,18 @@ install_key_menu() {
       pubkey_label="[${Y}已禁用${N}]"
     fi
 
-    title "SSH 密钥登录管理"
+    screen "SSH 密钥登录管理"
     if [[ "${root_login,,}" == "no" ]]; then
-      warn "当前 PermitRootLogin=no，root 账户无法使用密钥登录（需先调整 SSH 配置或使用普通用户）。"
+      warn "PermitRootLogin=no，root 无法使用密钥登录"
     fi
-    printf "${C}1${N}  GitHub 公钥导入\n"
-    printf "${C}2${N}  本地生成 ED25519 密钥\n"
-    printf "${C}3${N}  HTTPS URL 公钥导入\n"
-    printf "${C}4${N}  管理已存公钥%b\n" "$key_count_label"
-    printf "${C}5${N}  密钥登录开关 %b\n" "$pubkey_label"
-    printf "${C}0${N}  返回\n"
-    read_menu_choice "> " '^([0-5]|[qQ])$' || return
-    key_opt="$REPLY"
+    item 1 "GitHub 公钥导入"
+    item 2 "本地生成 ED25519 密钥"
+    item 3 "HTTPS URL 公钥导入"
+    item 4 "管理已存公钥${key_count_label}"
+    item 5 "密钥登录开关 ${pubkey_label}"
+    hr
+    sel key_opt 返回
+    key_opt=${key_opt:-0}
     if is_q "$key_opt" || [ "$key_opt" = "0" ]; then return; fi
 
     local test_hint=""
@@ -2405,7 +2390,7 @@ install_key_menu() {
         note "使用前提：需先将本地公钥上传至 GitHub: ${C}https://github.com/settings/keys${N}"
         local gh_user=""
         while true; do
-          read -rp "${C}[注意]${N} 请输入您的 GitHub 用户名（q=取消）： " gh_user || {
+          read -rp "${C}›${N} 请输入您的 GitHub 用户名 (q=取消): " gh_user || {
             gh_user=""
             break
           }
@@ -2439,7 +2424,7 @@ install_key_menu() {
         fi
         if [ -z "$pub_key" ] || [[ "$pub_key" == "Not Found" ]]; then
           err "该 GitHub 账号尚未配置任何公钥。"
-          read -rp "${C}[注意]${N} 是否要在 VPS 上全新生成密钥 (选项 2)？(y/N，q=取消): " switch_opt2
+          read -rp "${C}›${N} 是否要在 VPS 上全新生成密钥 (选项 2)？[y/N]: " switch_opt2
           if [[ "$switch_opt2" =~ ^[Yy]$ ]]; then
             if generate_vps_keypair; then
               test_hint="请将已保存的私钥导入本地 SSH 客户端，新建终端测试连接。"
@@ -2485,7 +2470,7 @@ install_key_menu() {
       3)
         local key_url=""
         while true; do
-          read -rp "${C}[注意]${N} 请输入公钥 URL（q=取消）： " key_url || {
+          read -rp "${C}›${N} 请输入公钥 URL (q=取消): " key_url || {
             key_url=""
             break
           }
@@ -2558,7 +2543,7 @@ manage_keys_menu() {
   local key_action="" risky_all="" confirm_all="" risky_del="" confirm_del=""
 
   while true; do
-    title "SSH 已存公钥管理"
+    screen "SSH 已存公钥管理"
 
     local key_lines=()
     local key_contents=()
@@ -2603,9 +2588,9 @@ manage_keys_menu() {
       idx=$((idx + 1))
     done
 
-    printf "${D}操作指令: [序号] 删除公钥 · [all] 清空公钥 · [q] 返回上级${N}\n"
+    dim "序号删除 · all 清空 · q 返回"
     while true; do
-      read -rp "${C}[注意]${N} 请输入指令（序号/all/q）： " key_action || return
+      ask key_action "操作" q
       if is_q "$key_action" || [ "$key_action" = "all" ] \
         || { [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 1 ] && [ "$key_action" -le "${#key_contents[@]}" ]; }; then
         break
@@ -2625,10 +2610,10 @@ manage_keys_menu() {
       fi
       if [[ "${password_auth,,}" == "no" ]]; then
         warn "密码登录已禁用，清空全部公钥后将无法登录此 VPS"
-        read -rp "${C}[注意]${N} 确认仍然要清空吗？(y/N，q=取消): " risky_all
+        read -rp "${C}›${N} 确认仍然要清空吗？[y/N]: " risky_all
         [[ ! "$risky_all" =~ ^[Yy]$ ]] && continue
       fi
-      read -rp "${C}[注意]${N} 确认要清空所有公钥吗？(y/N，q=取消): " confirm_all
+      read -rp "${C}›${N} 确认要清空所有公钥吗？[y/N]: " confirm_all
       if [[ "$confirm_all" =~ ^[Yy]$ ]]; then
         if ! backup_authorized_keys || ! printf '' | atomic_write_file "$auth_file" 600; then
           restore_authorized_keys
@@ -2642,6 +2627,7 @@ manage_keys_menu() {
         continue
       fi
     elif [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 1 ] && [ "$key_action" -le "${#key_contents[@]}" ]; then
+      key_action=$((10#$key_action))
       local target_idx=$((key_action - 1))
       local target_line_num="${key_lines[$target_idx]}"
 
@@ -2653,11 +2639,11 @@ manage_keys_menu() {
       fi
       if [[ "${password_auth,,}" == "no" ]] && [ "${#key_contents[@]}" -eq 1 ]; then
         warn "密码登录已禁用，删除最后一个公钥后将无法登录此 VPS"
-        read -rp "${C}[注意]${N} 确认仍然要删除吗？(y/N，q=取消): " risky_del
+        read -rp "${C}›${N} 确认仍然要删除吗？[y/N]: " risky_del
         [[ ! "$risky_del" =~ ^[Yy]$ ]] && continue
       fi
 
-      read -rp "${C}[注意]${N} 确认删除序号 [${key_action}] 的公钥吗？(y/N，q=取消): " confirm_del
+      read -rp "${C}›${N} 确认删除序号 [${key_action}] 的公钥吗？[y/N]: " confirm_del
       if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
         local tmp_auth
         tmp_auth=$(mktemp "$VPS_RUNTIME_DIR/auth-keys.XXXXXX") || tmp_auth=""
@@ -2689,8 +2675,8 @@ toggle_password_login() {
   fi
 
   if [[ "${current,,}" == "no" ]]; then
-    echo -e "当前密码登录已${G}禁用${N}。"
-    read -rp "${C}[注意]${N} 是否要启用密码登录？(y/N，q=取消): " confirm
+    row "密码登录" "${G}已禁用${N}"
+    read -rp "${C}›${N} 是否要启用密码登录？[y/N]: " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
       if ssh_config_apply "PasswordAuthentication=yes"; then
         local root_login kbd_auth
@@ -2699,16 +2685,16 @@ toggle_password_login() {
         if [[ "${kbd_auth,,}" == "no" ]]; then
           note "当前 KbdInteractiveAuthentication=no（仅允许常规 password 认证；若使用 PAM 交互登录可按需开启）。"
         fi
-        if [[ "${root_login,,}" =~ ^(no|prohibit-password|without-password)$ ]]; then
+        if [[ "${root_login,,}" =~ ^(no|prohibit-password)$ ]]; then
           warn "检测到当前 PermitRootLogin 为 ${root_login}，root 仍无法通过密码登录！"
-          read -rp "${C}[注意]${N} 是否将 PermitRootLogin 设置为 yes 以允许 root 密码登录？(Y/n，q=取消): " root_confirm
+          read -rp "${C}›${N} 是否将 PermitRootLogin 设置为 yes 以允许 root 密码登录？[Y/n]: " root_confirm
           if [[ -z "$root_confirm" || "$root_confirm" =~ ^[Yy]$ ]]; then
             ssh_config_apply "PermitRootLogin=yes"
           fi
         fi
         ok "已成功启用密码登录"
 
-        read -rp "${C}[注意]${N} 是否需要为当前用户 ($(whoami)) 设置新密码？(y/N，q=取消): " pwd_confirm
+        read -rp "${C}›${N} 是否需要为当前用户 ($(whoami)) 设置新密码？[y/N]: " pwd_confirm
         if [[ "$pwd_confirm" =~ ^[Yy]$ ]]; then
           passwd "$(whoami)"
         fi
@@ -2732,7 +2718,7 @@ toggle_password_login() {
       else
         warn "authorized_keys 中没有任何公钥，禁用密码登录后你将无法登录此 VPS！"
       fi
-      read -rp "${C}[注意]${N} 确认仍然要禁用吗？(y/N，q=取消): " risky_confirm
+      read -rp "${C}›${N} 确认仍然要禁用吗？[y/N]: " risky_confirm
       [[ ! "$risky_confirm" =~ ^[Yy]$ ]] && {
         ok "已取消操作。"
         sleep 1
@@ -2742,14 +2728,9 @@ toggle_password_login() {
     if [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
       note "检测到您正在使用 SSH 远程会话，修改后切勿关闭当前窗口，请先新建终端测试连接！"
     fi
-    read -rp "${C}[注意]${N} 确认彻底禁用密码登录吗？(y/N，q=取消): " confirm
+    read -rp "${C}›${N} 确认彻底禁用密码登录吗？[y/N]: " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
-      local -a pwd_off_opts=("PasswordAuthentication=no")
-      if sshd_supports_opt "KbdInteractiveAuthentication"; then
-        pwd_off_opts+=("KbdInteractiveAuthentication=no")
-      elif sshd_supports_opt "ChallengeResponseAuthentication"; then
-        pwd_off_opts+=("ChallengeResponseAuthentication=no")
-      fi
+      local -a pwd_off_opts=("PasswordAuthentication=no" "KbdInteractiveAuthentication=no")
       ssh_config_apply "${pwd_off_opts[@]}" \
         && ok "密码登录已成功禁用，现在只能通过密钥登录"
     fi
@@ -2858,14 +2839,15 @@ change_ssh_port() {
     return 1
   fi
   local all_ports
-  all_ports=$(get_sshd_config_vals "Port" 2>/dev/null | paste -sd ',' - || echo "$current_port")
-  echo -e "当前 SSH 端口为: ${C}${all_ports}${N}"
+  all_ports=$(get_sshd_config_vals "Port" 2>/dev/null | paste -sd ',' -)
+  [ -n "$all_ports" ] || all_ports="$current_port"
+  row "当前 SSH 端口" "${C}${all_ports}${N}"
   if [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
     note "检测到您正在使用 SSH 远程会话，修改端口后请勿关闭当前窗口，请先新建终端验证！"
   fi
   local new_port=""
   while true; do
-    read -rp "${C}[注意]${N} 请输入新的 SSH 端口（1-65535，q=取消）： " new_port || return
+    read -rp "${C}›${N} 请输入新的 SSH 端口 (1-65535，q=取消): " new_port || return
     is_q "$new_port" && {
       ok "已取消端口修改。"
       sleep 1
@@ -2952,7 +2934,7 @@ change_ssh_port() {
     if [ -n "$extra_port_files" ]; then
       warn "检测到 ${SSHD_CONF_DIR} 中存在额外的 Port 指令（OpenSSH 会同时监听所有 Port）："
       printf '%s\n' "$extra_port_files"
-      read -rp "${C}[注意]${N} 是否注释上述文件中的 Port 指令，仅保留新端口 ${new_port}？(Y/n，q=取消): " dropin_confirm
+      read -rp "${C}›${N} 是否注释上述文件中的 Port 指令，仅保留新端口 ${new_port}？[Y/n]: " dropin_confirm
       if is_q "$dropin_confirm"; then
         rollback_ssh_port_change "$new_port" "$firewall_backend"
         sleep 1
@@ -3047,48 +3029,25 @@ change_ssh_port() {
 #------------------------------------------------------------------------------
 # ============ 系统优化模块 ============
 backup_sysctl_conf() {
-  if [ -z "$SYSCTL_BACKUP_FILE" ]; then
-    _tx_backup_file "$SYSCTL_CONF_FILE" "vps-sysctl" || return 1
-    SYSCTL_BACKUP_FILE="$REPLY"
-    SYSCTL_BACKUP_MISSING="$REPLY_MISSING"
-  fi
-  if [ -z "$SYSCTL_LEGACY_BACKUP_FILE" ] && [ -f "$SYSCTL_LEGACY_FILE" ]; then
-    _tx_backup_file "$SYSCTL_LEGACY_FILE" "vps-sysctl-legacy" || return 1
-    SYSCTL_LEGACY_BACKUP_FILE="$REPLY"
-    SYSCTL_LEGACY_BACKUP_MISSING="$REPLY_MISSING"
-  fi
+  [ -n "$SYSCTL_BACKUP_FILE" ] && rm -f "$SYSCTL_BACKUP_FILE"
+  _tx_backup_file "$SYSCTL_CONF_FILE" "sysctl-backup"
+  SYSCTL_BACKUP_FILE="$REPLY"
+  SYSCTL_BACKUP_MISSING="$REPLY_MISSING"
 }
 
 restore_sysctl_conf() {
-  local rc=0
-  if [ -n "$SYSCTL_BACKUP_FILE" ]; then
-    if _tx_restore_file "$SYSCTL_CONF_FILE" "$SYSCTL_BACKUP_FILE" "$SYSCTL_BACKUP_MISSING"; then
-      rm -f "$SYSCTL_BACKUP_FILE"
-      SYSCTL_BACKUP_FILE=""
-      SYSCTL_BACKUP_MISSING=0
-    else
-      rc=1
-    fi
-  fi
-  if [ -n "$SYSCTL_LEGACY_BACKUP_FILE" ]; then
-    if _tx_restore_file "$SYSCTL_LEGACY_FILE" "$SYSCTL_LEGACY_BACKUP_FILE" "$SYSCTL_LEGACY_BACKUP_MISSING"; then
-      rm -f "$SYSCTL_LEGACY_BACKUP_FILE"
-      SYSCTL_LEGACY_BACKUP_FILE=""
-      SYSCTL_LEGACY_BACKUP_MISSING=0
-    else
-      rc=1
-    fi
-  fi
+  [ -n "$SYSCTL_BACKUP_FILE" ] || return 0
+  _tx_restore_file "$SYSCTL_CONF_FILE" "$SYSCTL_BACKUP_FILE" "$SYSCTL_BACKUP_MISSING"
+  local rc=$?
+  [ "$rc" -eq 0 ] && rm -f "$SYSCTL_BACKUP_FILE"
+  SYSCTL_BACKUP_FILE=""
   return "$rc"
 }
 
 commit_sysctl_conf() {
-  [ -z "$SYSCTL_BACKUP_FILE" ] || rm -f "$SYSCTL_BACKUP_FILE"
+  [ -n "$SYSCTL_BACKUP_FILE" ] && rm -f "$SYSCTL_BACKUP_FILE"
   SYSCTL_BACKUP_FILE=""
   SYSCTL_BACKUP_MISSING=0
-  [ -z "$SYSCTL_LEGACY_BACKUP_FILE" ] || rm -f "$SYSCTL_LEGACY_BACKUP_FILE"
-  SYSCTL_LEGACY_BACKUP_FILE=""
-  SYSCTL_LEGACY_BACKUP_MISSING=0
 }
 
 backup_zram_config() {
@@ -3161,36 +3120,17 @@ _sysctl_write_kv_file() {
 }
 
 sysctl_set() {
-  local key="$1" value="$2"
   backup_sysctl_conf || return 1
-  _sysctl_write_kv_file "$SYSCTL_CONF_FILE" "$key" "$value" || return 1
-  # 若传统 /etc/sysctl.conf 已有同名生效键，同步更新以防非 systemd 启动顺序覆盖
-  if [ -f "$SYSCTL_LEGACY_FILE" ] && awk -v k="$key" '
-      {
-          line=$0; sub(/^[[:space:]]*/, "", line)
-          if (line !~ /^#/ && index(line, "=") > 0) {
-              cur=substr(line, 1, index(line, "=") - 1)
-              sub(/[[:space:]]+$/, "", cur)
-              if (cur == k) found=1
-          }
-      }
-      END { exit !found }
-  ' "$SYSCTL_LEGACY_FILE"; then
-    _sysctl_write_kv_file "$SYSCTL_LEGACY_FILE" "$key" "$value" || return 1
-  fi
+  _sysctl_write_kv_file "$SYSCTL_CONF_FILE" "$1" "$2"
 }
 
 apply_managed_sysctl() {
   local err_out
-  if [ -f "$SYSCTL_CONF_FILE" ]; then
-    if ! err_out=$(sysctl -p "$SYSCTL_CONF_FILE" 2>&1); then
-      [ -n "$err_out" ] && err "sysctl 应用失败：$err_out"
-      return 1
-    fi
-  elif [ -f "$SYSCTL_LEGACY_FILE" ]; then
-    sysctl -p "$SYSCTL_LEGACY_FILE" >/dev/null 2>&1 || return 1
+  [ -f "$SYSCTL_CONF_FILE" ] || return 0
+  if ! err_out=$(sysctl -p "$SYSCTL_CONF_FILE" 2>&1); then
+    [ -n "$err_out" ] && err "sysctl 应用失败：$err_out"
+    return 1
   fi
-  return 0
 }
 
 fix_dpkg() {
@@ -3207,7 +3147,7 @@ fix_dpkg() {
 }
 
 run_system_cleanup() {
-  local docker_cleanup_confirm=""
+  local docker_cleanup_confirm="" cleanup_choice=""
   ok "正在执行系统清理..."
   if [ "$PKG_MGR" = "apt" ]; then
     if ! run_with_progress "修复 Debian 软件包状态" fix_dpkg; then
@@ -3236,11 +3176,11 @@ run_system_cleanup() {
   find /tmp -xdev -mindepth 1 -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
   find /tmp -xdev -mindepth 1 -maxdepth 1 -type l -mtime +7 -delete 2>/dev/null || true
   if command -v docker &>/dev/null; then
-    echo -e "${Y}Docker 清理将删除所有未使用镜像（含旧版本），并清空所有容器日志文件（*.log）。${N}"
-    read_menu_choice "Docker 清理 [1=清理，2=跳过，q=返回]：" '^(1|2|[qQ])$' || return 1
-    case "$REPLY" in
+    warn "Docker 清理将删除未使用镜像并清空容器日志"
+    choose cleanup_choice "Docker 清理" "清理未使用镜像并清空容器日志" "跳过" || cleanup_choice=2
+    case "$cleanup_choice" in
       1)
-        read -rp "${C}[注意]${N} 请输入 DELETE 确认删除未使用镜像并清空容器日志： " docker_cleanup_confirm
+        ask docker_cleanup_confirm "输入 DELETE 确认清理"
         if [ "$docker_cleanup_confirm" = "DELETE" ]; then
           if ! docker image prune -a -f >/dev/null 2>&1; then
             warn "Docker 镜像清理失败或 daemon 未运行。"
@@ -3295,20 +3235,20 @@ show_vps_status() {
     docker_status="${Y}未安装${N}"
   fi
 
-  printf "${B}系统综合状态${N}\n"
-  echo -e "系统环境 : ${G}${OS_SHORT} ${OS_VER}${N}"
-  echo -e "网络算法 : ${bbr_status}"
-  echo -e "zRAM     : ${zram_status}"
-  echo -e "Docker   : ${docker_status}"
-  echo -e "系统时区 : ${tz}"
+  printf '%s系统综合状态%s\n' "$B" "$N"
+  row "系统环境" "${G}${OS_SHORT} ${OS_VER}${N}"
+  row "网络算法" "${bbr_status}"
+  row "zRAM" "${zram_status}"
+  row "Docker" "${docker_status}"
+  row "系统时区" "${tz}"
 }
 
 manage_bbr() {
   local current_cc current_qdisc confirm=""
   current_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true)
   current_qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || true)
-  echo -e "当前状态：拥塞控制=${current_cc:-未知}，队列调度=${current_qdisc:-未知}"
-  read -rp "${C}[注意]${N} 是否配置 BBR + FQ？(y/N，q=取消): " confirm
+  row "当前状态" "拥塞控制=${current_cc:-未知}，队列调度=${current_qdisc:-未知}"
+  read -rp "${C}›${N} 是否配置 BBR + FQ？[y/N]: " confirm
   if [[ "$confirm" =~ ^[Yy]$ ]]; then
     modprobe tcp_bbr 2>/dev/null || true
     modprobe sch_fq 2>/dev/null || true
@@ -3335,9 +3275,9 @@ manage_bbr() {
 manage_zram() {
   local total_mem zram_size phys_swap swap_p install_rc=0 confirm=""
   if grep -q '^/dev/zram' /proc/swaps 2>/dev/null; then
-    echo -e "${G}检测到 zRAM swap 已启用。${N}"
+    row "zRAM" "${G}已启用${N}"
   fi
-  read -rp "${C}[注意]${N} 是否部署或覆盖 zRAM？(y/N，q=取消): " confirm
+  read -rp "${C}›${N} 是否部署或覆盖 zRAM？[y/N]: " confirm
   [[ "$confirm" =~ ^[Yy]$ ]] || {
     sleep 1
     return
@@ -3594,24 +3534,28 @@ remove_docker_data() {
 manage_docker() {
   local action="" confirm="" install_rc=0 compose_pkg="" data_confirm="" containerd_confirm="" flavor=""
   if command -v docker &>/dev/null; then
+    screen "Docker 管理"
     DOCKER_VER=$(docker -v 2>/dev/null | awk '{print $3}' | tr -d ',')
     COMPOSE_VER=$(compose_version 2>/dev/null || true)
-    echo -e "当前 Docker：${G}${DOCKER_VER:-未知}${N}，Compose：${G}${COMPOSE_VER:-未安装}${N}"
+    row "当前 Docker" "${G}${DOCKER_VER:-未知}${N}"
+    row "当前 Compose" "${G}${COMPOSE_VER:-未安装}${N}"
     if check_docker_latest; then
-      echo -e "可用仓库版本：Docker ${LATEST_DOCKER:-未知}，Compose ${LATEST_COMPOSE:-未找到}"
+      row "可用 Docker" "${LATEST_DOCKER:-未知}"
+      row "可用 Compose" "${LATEST_COMPOSE:-未找到}"
     else
-      warn "无法读取系统软件仓库中的 Docker 版本。"
+      warn "无法读取仓库版本"
     fi
-    printf "${C}1${N}  更新 Docker/Compose\n"
-    printf "${C}2${N}  卸载 Docker/Compose\n"
-    printf "${C}0${N}  返回\n"
-    read_menu_choice "> " '^(0|1|2|[qQ])$' || return
-    action="$REPLY"
+    hr
+    item 1 "更新 Docker/Compose"
+    item 2 "卸载 Docker/Compose" "$R"
+    hr
+    sel action 返回
+    action=${action:-0}
     if is_q "$action" || [ "$action" = "0" ]; then return; fi
     case "$action" in 1) action=update ;; 2) action=remove ;; *) return ;; esac
   else
-    echo -e "${Y}当前未安装 Docker。${N}"
-    read -rp "${C}[注意]${N} 是否安装 Docker/Compose？(y/N，q=取消): " confirm
+    warn "当前未安装 Docker"
+    read -rp "${C}›${N} 是否安装 Docker/Compose？[y/N]: " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || return
     action=install
   fi
@@ -3622,7 +3566,7 @@ manage_docker() {
     if [ "${CONTAINERD_SHARED_USE:-0}" -eq 1 ]; then
       warn "检测到可能存在非 Docker 的 containerd 使用者（nerdctl/crictl/kubelet/k3s 等）。"
     fi
-    read -rp "${C}[注意]${N} 请输入 DELETE 确认卸载 Docker 软件包（不删除数据）: " confirm
+    read -rp "${C}›${N} 请输入 DELETE 确认卸载 Docker 软件包（不删除数据）: " confirm
     [ "$confirm" = "DELETE" ] || {
       ok "已取消。"
       sleep 1
@@ -3634,11 +3578,11 @@ manage_docker() {
     if [ "$install_rc" -ne 0 ] || command -v docker &>/dev/null; then
       err "Docker 软件包卸载未完整成功，未删除任何数据。"
     else
-      read -rp "${C}[注意]${N} 如需删除 /var/lib/docker（容器、镜像、卷），请输入 DELETE-DATA；其他输入保留数据： " data_confirm
+      read -rp "${C}›${N} 如需删除 /var/lib/docker（容器、镜像、卷），请输入 DELETE-DATA；其他输入保留数据： " data_confirm
       if [ "$data_confirm" = "DELETE-DATA" ]; then
         remove_docker_data
         if [ "${CONTAINERD_SHARED_USE:-0}" -eq 1 ]; then
-          read -rp "${C}[注意]${N} 检测到可能共享 containerd，确认删除 /var/lib/containerd 请输入 DELETE-CONTAINERD-DATA（否则保留）： " containerd_confirm
+          read -rp "${C}›${N} 检测到可能共享 containerd，确认删除 /var/lib/containerd 请输入 DELETE-CONTAINERD-DATA（否则保留）： " containerd_confirm
           if [ "$containerd_confirm" = "DELETE-CONTAINERD-DATA" ]; then
             rm -rf /var/lib/containerd
           fi
@@ -3648,12 +3592,11 @@ manage_docker() {
         ok "Docker 数据已保留。"
       fi
     fi
-    pause
     return
   fi
 
-  echo -e "${Y}Docker 安装/更新将使用系统软件包管理器，不执行远程 root 安装脚本。${N}"
-  read -rp "${C}[注意]${N} 确认继续？(y/N，q=取消): " confirm
+  warn "Docker 安装/更新将使用系统软件包管理器"
+  read -rp "${C}›${N} 确认继续？[y/N]: " confirm
   [[ "$confirm" =~ ^[Yy]$ ]] || {
     ok "已取消 Docker 安装/更新。"
     sleep 1
@@ -3702,14 +3645,13 @@ manage_docker() {
   else
     err "Docker 或 Compose 安装失败，或 Docker daemon 未运行。"
   fi
-  pause
 }
 
 manage_timezone() {
   local tz confirm=""
   tz=$(current_timezone)
-  echo -e "当前时区：${C}${tz}${N}"
-  read -rp "${C}[注意]${N} 是否设置为 Asia/Shanghai？(y/N，q=取消): " confirm
+  row "当前时区" "${C}${tz}${N}"
+  read -rp "${C}›${N} 是否设置为 Asia/Shanghai？[y/N]: " confirm
   [[ "$confirm" =~ ^[Yy]$ ]] || {
     sleep 1
     return
@@ -3757,13 +3699,15 @@ manage_timezone() {
 
 show_combined_status() {
   show_status
+  hr
   show_vps_status
 }
 
-header() {
-  cls
+screen() {
   local dump="" port="未知" pwd_auth="" kbd_auth="" pubkey_auth="" root_login="" key_count=0
-  local ssh_ok=0 status_badge="${G}● 正常${N}"
+  local ssh_ok=0 status_badge="${G}● 正常${N}" notice=$BUF
+  BUF=
+  cls
   if dump=$(_sshd_dump_config); then
     ssh_ok=1
     port=$(_sshd_vals_from_dump "$dump" "port" | paste -sd ',' -)
@@ -3781,7 +3725,6 @@ header() {
   if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
     f2b_status="${G}开${N}"
   fi
-
   local bbr_status="${D}关${N}"
   if [ "$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)" = "bbr" ]; then
     bbr_status="${G}开${N}"
@@ -3796,24 +3739,28 @@ header() {
       else
         pwd_str="${G}密码 关${N}"
       fi
-    elif [[ "${root_login,,}" =~ ^(no|prohibit-password|without-password)$ ]]; then
+    elif [[ "${root_login,,}" =~ ^(no|prohibit-password)$ ]]; then
       pwd_str="${Y}密码 免密root${N}"
     fi
   fi
-
   local key_str="${D}密钥 未知${N}"
   if [ "$ssh_ok" -eq 1 ]; then
     key_str="${D}密钥 关${N}"
-    if [[ "${pubkey_auth,,}" == "yes" ]]; then
-      key_str="${G}密钥 开(${key_count})${N}"
-    fi
+    [[ "${pubkey_auth,,}" == "yes" ]] && key_str="${G}密钥 开(${key_count})${N}"
   fi
 
-  printf "${B}VPS TOOL${N}  %b  ${D}vps${N}\n" "$status_badge"
-  printf "${D}%s %s · SSH:%s (%b · %b) · F2B:%b · BBR:%b${N}\n" \
-    "${OS_SHORT:-Linux}" "${OS_VER:-}" "$port" \
-    "$key_str" "$pwd_str" "$f2b_status" "$bbr_status"
+  printf '%sVPS TOOL%s %b %s·%s %s %s%s' "$B" "$N" "$status_badge" "$D" "$N" "${OS_SHORT:-Linux}" "${OS_VER:-}" "$N"
+  printf ' %s·%s SSH %s' "$D" "$N" "$port"
+  printf ' %s·%s %b' "$D" "$N" "$key_str"
+  printf ' %s·%s %b' "$D" "$N" "$pwd_str"
+  printf ' %s·%s F2B %b' "$D" "$N" "$f2b_status"
+  printf ' %s·%s BBR %b\n' "$D" "$N" "$bbr_status"
+  [ -n "${1:-}" ] && printf '%s› %s%s\n' "$D" "$1" "$N"
+  mkhr 72
+  hr
+  if [ -n "$notice" ]; then printf '%s' "$notice"; hr; fi
 }
+
 
 #------------------------------------------------------------------------------
 # 第 6 层：交互与应用入口
@@ -3834,53 +3781,60 @@ case "$OS_ID" in
   debian | ubuntu | alpine) ;;
   *)
     err "不支持的系统：${OS_NAME} (${OS_ID})"
-    echo -e "${Y}当前脚本仅支持 Debian、Ubuntu 和 Alpine。${N}"
     exit 1
     ;;
+esac
+case "$INIT_SYS" in
+  systemd | openrc) ;;
+  *) err "仅支持 systemd 或 OpenRC"; exit 1 ;;
 esac
 
 check_dependencies || exit 1
 setup_shortcut
 
 main_menu() {
-  local choice="" cleanup_confirm="" exit_msg="已退出 VPS 管理面板"
+  local choice="" exit_msg="已退出 VPS 管理面板"
   while true; do
-    header
-    printf "${C}1${N}  SSH 密钥       ${C}6${N}  zRAM 压缩\n"
-    printf "${C}2${N}  密码登录       ${C}7${N}  Docker 管理\n"
-    printf "${C}3${N}  SSH 端口       ${C}8${N}  系统清理\n"
-    printf "${C}4${N}  Fail2Ban       ${C}9${N}  时区设置\n"
-    printf "${C}5${N}  BBR 加速       ${C}10${N} 综合状态\n"
-    printf "${C}0${N}  退出\n"
-
-    read_menu_choice "> " '^([0-9]|10|[qQ])$' || bye "$exit_msg"
-    choice="$REPLY"
+    screen
+    item 1 "SSH 密钥"
+    item 2 "密码登录"
+    item 3 "SSH 端口"
+    item 4 "Fail2Ban"
+    item 5 "BBR 加速"
+    hr
+    item 6 "zRAM 压缩"
+    item 7 "Docker 管理"
+    item 8 "系统清理"
+    item 9 "时区设置"
+    item 10 "综合状态"
+    hr
+    sel choice 退出
+    choice=${choice:-0}
     if is_q "$choice" || [ "$choice" = "0" ]; then
       [ -x "$SCRIPT_LINK" ] && exit_msg="已退出 VPS 管理面板（输入 vps 可再次打开）"
       bye "$exit_msg"
     fi
     case "$choice" in
       1) install_key_menu ;;
-      2) toggle_password_login ;;
+      2) toggle_password_login; pause ;;
       3) change_ssh_port ;;
       4) manage_fail2ban_menu ;;
-      5) manage_bbr ;;
-      6) manage_zram ;;
-      7) manage_docker ;;
+      5) manage_bbr; pause ;;
+      6) manage_zram; pause ;;
+      7) manage_docker; pause ;;
       8)
-        warn "系统清理将执行包缓存/临时文件/日志清理，并在确认后清理 Docker 未使用镜像与容器日志"
-        read -rp "${C}[注意]${N} 确认继续？[y/N]: " cleanup_confirm
-        if [[ "$cleanup_confirm" =~ ^[Yy]$ ]]; then
+        if yn "系统清理将清理包缓存/临时文件/日志，并清理 Docker 未使用镜像与容器日志，确认继续?" n; then
           run_system_cleanup || err "系统清理未完整成功"
         fi
-        sleep 1
+        pause
         ;;
-      9) manage_timezone ;;
+      9) manage_timezone; pause ;;
       10)
-        title "综合状态"
+        screen "综合状态"
         show_combined_status
         pause
         ;;
+      *) err "无效" ;;
     esac
   done
 }
