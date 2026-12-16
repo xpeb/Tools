@@ -643,10 +643,10 @@ menu_settings() {
     row "分享主机" "${h:-自动}"
     row "日志级别" "$(jq -r '.loggingLevel // "INFO"' "$CFG")"
     hr
-    item 1 "修改 MTU"
-    item 2 "DNS 策略"
-    item 3 "监听 IP"
-    item 4 "分享主机 (域名/IP)"
+    item 1 "传输单元"
+    item 2 "解析策略"
+    item 3 "监听地址"
+    item 4 "分享主机"
     item 5 "日志级别"
     sel c
     case $c in
@@ -715,7 +715,7 @@ menu_svc() {
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "查看实时日志"
+    item 4 "实时日志"
     sel c
     case $c in
       1) reload ;;
@@ -781,7 +781,7 @@ menu_main() {
     screen
     item 1 "用户管理"
     item 2 "端口管理"
-    item 3 "设置"
+    item 3 "系统设置"
     hr
     item 4 "分享链接"
     item 5 "服务管理"
