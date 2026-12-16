@@ -3766,7 +3766,7 @@ main_menu() {
     item 8 "系统清理"
     item 9 "时区设置"
     item 10 "综合状态"
-    sel choice 退出
+    sel choice 退出脚本
     choice=${choice:-0}
     if is_q "$choice" || [ "$choice" = "0" ]; then
       bye "$exit_msg"

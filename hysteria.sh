@@ -947,7 +947,7 @@ menu_main() {
     item 7 "服务管理"
     item 8 "更新内核"
     item 9 "卸载脚本" "$R"
-    sel c 退出
+    sel c 退出脚本
     case $c in
       1) menu_basic ;;
       2) menu_tls ;;

@@ -2332,9 +2332,9 @@ main() {
     printf "    ${C}[2]${N}  "; pad_print "运行状态" 23; printf "${C}[7]${N}  平滑升级\n"
     printf "    ${C}[3]${N}  "; pad_print "运行日志" 23; printf "${C}[8]${N}  备份回滚\n"
     printf "    ${C}[4]${N}  "; pad_print "密钥配置" 23; printf "${R}[9]${N}  彻底卸载\n"
-    printf "    ${C}[5]${N}  "; pad_print "反代指引" 23; printf "${D}[0]  退出面板${N}\n"
+    printf "    ${C}[5]${N}  "; pad_print "反代指引" 23; printf "${D}[0]  退出脚本${N}\n"
     echo
-    printf "  ${D}单键直达 · 按 [0/q/Esc] 退出${N}\n"
+    printf "  ${D}单键直达 · 按 [0/q/Esc] 退出脚本${N}\n"
     show_toast "$toast_fn" "$toast_msg"
     toast_fn=""
     toast_msg=""
