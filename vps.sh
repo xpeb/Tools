@@ -220,39 +220,37 @@ cleanup_runtime() {
   fi
 }
 
-if [ "${VPS_TOOL_LIBRARY_ONLY:-0}" != "1" ]; then
-  if [ "$EUID" -ne 0 ]; then
-    err "请使用 root 用户运行此脚本。"
-    exit 1
-  fi
-  if [ ! -t 0 ]; then
-    err "请勿通过管道直接执行，请使用 bash <(curl -fsSL ...) 运行。"
-    exit 1
-  fi
-  HOME=/root
-  export HOME
-  trap 'cleanup_runtime' EXIT
-  trap 'exit 130' INT TERM
+if [ "$EUID" -ne 0 ]; then
+  err "请使用 root 用户运行此脚本。"
+  exit 1
+fi
+if [ ! -t 0 ]; then
+  err "请勿通过管道直接执行，请使用 bash <(curl -fsSL ...) 运行。"
+  exit 1
+fi
+HOME=/root
+export HOME
+trap 'cleanup_runtime' EXIT
+trap 'exit 130' INT TERM
 
-  if command -v flock &>/dev/null; then
-    if [ "$VPS_RUNTIME_DIR" = "/tmp" ]; then
-      LOCK_FILE="/tmp/.vps.sh.${EUID}.lock"
-    else
-      LOCK_FILE="${VPS_RUNTIME_DIR}/lock/vps.sh.lock"
-      mkdir -p "${VPS_RUNTIME_DIR}/lock" 2>/dev/null || true
-    fi
-    if [ -L "$LOCK_FILE" ]; then
-      err "检测到异常锁文件软链接：$LOCK_FILE"
-      exit 1
-    fi
-    exec 9>"$LOCK_FILE" || {
-      err "无法创建运行锁：$LOCK_FILE"
-      exit 1
-    }
-    if ! flock -n 9; then
-      err "已有另一个 vps.sh 实例正在运行。"
-      exit 1
-    fi
+if command -v flock &>/dev/null; then
+  if [ "$VPS_RUNTIME_DIR" = "/tmp" ]; then
+    LOCK_FILE="/tmp/.vps.sh.${EUID}.lock"
+  else
+    LOCK_FILE="${VPS_RUNTIME_DIR}/lock/vps.sh.lock"
+    mkdir -p "${VPS_RUNTIME_DIR}/lock" 2>/dev/null || true
+  fi
+  if [ -L "$LOCK_FILE" ]; then
+    err "检测到异常锁文件软链接：$LOCK_FILE"
+    exit 1
+  fi
+  exec 9>"$LOCK_FILE" || {
+    err "无法创建运行锁：$LOCK_FILE"
+    exit 1
+  }
+  if ! flock -n 9; then
+    err "已有另一个 vps.sh 实例正在运行。"
+    exit 1
   fi
 fi
 
@@ -3766,11 +3764,6 @@ screen() {
 # 第 6 层：交互与应用入口
 # 菜单负责路由到业务函数；检测和依赖准备在主循环前完成。
 #------------------------------------------------------------------------------
-# 在测试或其他脚本中只复用纯函数/适配器时，跳过主循环；不会执行任何系统变更。
-if [ "${VPS_TOOL_LIBRARY_ONLY:-0}" = "1" ]; then
-  return 0 2>/dev/null || exit 0
-fi
-
 # ============ 主逻辑 ============
 detect_os
 detect_pkg_mgr
