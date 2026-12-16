@@ -342,7 +342,7 @@ ensure_deps() {
 
 setup_shortcut() {
   local self=""
-  self=$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null || echo "${BASH_SOURCE[0]:-$0}")
+  self=$(readlink -f "$0" 2>/dev/null || echo "$0")
   if [[ $self == /* && -f $self && ! $self =~ ^/(dev|proc)/ ]]; then
     if [[ $self != "$SCRIPT_LINK" ]]; then
       if [[ ! -x $SCRIPT_LINK ]] || ! cmp -s "$self" "$SCRIPT_LINK" 2>/dev/null; then

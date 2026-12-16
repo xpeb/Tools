@@ -98,9 +98,7 @@ done
 unset _p
 export PATH
 
-SCRIPT_SELF=""
-[ -n "${BASH_SOURCE[0]:-}" ] && SCRIPT_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
-[ -z "$SCRIPT_SELF" ] && SCRIPT_SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+SCRIPT_SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 SCRIPT_LINK="/usr/local/bin/vps"
 
 is_real_script_file() {
@@ -165,7 +163,7 @@ CONTAINERD_SHARED_USE=0
 ACTIVE_PROGRESS_PID=""
 ACTIVE_PROGRESS_LOG=""
 
-VPS_RUNTIME_DIR="${VPS_RUNTIME_DIR:-/run}"
+VPS_RUNTIME_DIR="/run"
 [ -d "$VPS_RUNTIME_DIR" ] && [ -w "$VPS_RUNTIME_DIR" ] || VPS_RUNTIME_DIR="/tmp"
 
 cleanup_runtime() {
