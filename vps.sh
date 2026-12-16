@@ -98,29 +98,6 @@ done
 unset _p
 export PATH
 
-SCRIPT_SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
-SCRIPT_LINK="/usr/local/bin/vps"
-
-is_real_script_file() {
-  local path="${1:-}"
-  [ -n "$path" ] || return 1
-  case "$path" in
-    /dev/fd/* | /proc/*/fd/* | pipe:*) return 1 ;;
-  esac
-  [ -f "$path" ] && [ ! -L "$path" ]
-}
-
-setup_shortcut() {
-  is_real_script_file "$SCRIPT_SELF" || return 0
-  [ "$SCRIPT_SELF" = "$SCRIPT_LINK" ] && {
-    chmod +x "$SCRIPT_LINK" 2>/dev/null || true
-    return 0
-  }
-  mkdir -p /usr/local/bin 2>/dev/null || true
-  ln -sf "$SCRIPT_SELF" "$SCRIPT_LINK" 2>/dev/null || true
-  chmod +x "$SCRIPT_LINK" 2>/dev/null || true
-}
-
 JAIL_CONF="/etc/fail2ban/jail.local"
 LOG_FILE="/var/log/fail2ban.log"
 TARGET_JAIL="sshd"
@@ -3774,7 +3751,6 @@ case "$INIT_SYS" in
 esac
 
 check_dependencies || exit 1
-setup_shortcut
 
 main_menu() {
   local choice="" exit_msg="已退出 VPS 管理面板"
@@ -3793,7 +3769,6 @@ main_menu() {
     sel choice 退出
     choice=${choice:-0}
     if is_q "$choice" || [ "$choice" = "0" ]; then
-      [ -x "$SCRIPT_LINK" ] && exit_msg="已退出 VPS 管理面板（输入 vps 可再次打开）"
       bye "$exit_msg"
     fi
     case "$choice" in

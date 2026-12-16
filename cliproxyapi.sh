@@ -28,9 +28,6 @@ done
 unset _p
 export PATH
 
-SCRIPT_URL="https://raw.githubusercontent.com/xpeb/vps-tools/main/cliproxyapi.sh"
-SCRIPT_LINK="/usr/local/bin/cpapi"
-
 WORK_DIR="/root/cliproxyapi"
 AUTH_DIR="${WORK_DIR}/auth"
 BIN_PATH="${WORK_DIR}/cli-proxy-api"
@@ -338,49 +335,6 @@ ensure_deps() {
     tail -n 20 "$log" 2>/dev/null || true
     return 1
   }
-}
-
-setup_shortcut() {
-  local self=""
-  self=$(readlink -f "$0" 2>/dev/null || echo "$0")
-  if [[ $self == /* && -f $self && ! $self =~ ^/(dev|proc)/ ]]; then
-    if [[ $self != "$SCRIPT_LINK" ]]; then
-      if [[ ! -x $SCRIPT_LINK ]] || ! cmp -s "$self" "$SCRIPT_LINK" 2>/dev/null; then
-        local existed=0
-        [[ -x $SCRIPT_LINK ]] && existed=1
-        mkdir -p /usr/local/bin
-        if install -m 755 "$self" "$SCRIPT_LINK" 2>/dev/null; then
-          ((existed)) && note "已同步更新快捷命令 cpapi" || note "已创建快捷命令 cpapi，后续可直接输入 cpapi 打开面板"
-          sleep_frac 0.7
-        fi
-      fi
-    fi
-  elif [[ ! -x $SCRIPT_LINK && -n ${SCRIPT_URL:-} ]]; then
-    echo
-    if confirm_y "是否安装快捷命令 cpapi（便于后续一键启动）？"; then
-      local dl_ok=0 u
-      for u in "${GH_PROXY}${SCRIPT_URL}" "$SCRIPT_URL"; do
-        [[ -n $u ]] || continue
-        if curl -fsSL --connect-timeout 6 --max-time 20 "$u" -o "$RUN_TMP/cpapi.sh" 2>/dev/null \
-          && head -n 1 "$RUN_TMP/cpapi.sh" | grep -q '^#!' \
-          && grep -q 'CLIProxyAPI' "$RUN_TMP/cpapi.sh"; then
-          dl_ok=1
-          break
-        fi
-      done
-      if ((dl_ok == 1)); then
-        mkdir -p /usr/local/bin
-        if install -m 755 "$RUN_TMP/cpapi.sh" "$SCRIPT_LINK" 2>/dev/null; then
-          ok "快捷命令 cpapi 已安装，后续可直接输入 cpapi 启动"
-        else
-          warn "写入 ${SCRIPT_LINK} 失败"
-        fi
-      else
-        warn "快捷命令下载失败，可稍后手动保存脚本"
-      fi
-      sleep_frac 0.7
-    fi
-  fi
 }
 
 ensure_work_dirs() {
@@ -2271,7 +2225,6 @@ uninstall_cliproxy() {
   ui_kv "主程序" "$BIN_PATH"
   ui_kv "配置文件" "$CONFIG_PATH"
   ui_kv "服务单元" "${SERVICE_PATH:-未识别}"
-  ui_kv "快捷命令" "$SCRIPT_LINK"
   ui_kv "备份目录" "$BACKUP_DIR"
   ui_kv "凭据目录" "${AUTH_DIR}（${auth_cnt} 个）"
   [[ $OS_TYPE == alpine ]] && ui_kv "日志文件" "$LOG_FILE"
@@ -2289,7 +2242,7 @@ uninstall_cliproxy() {
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed cliproxy >/dev/null 2>&1 || true
   fi
-  rm -f "$BIN_PATH" "${BIN_PATH}.new" "$CONFIG_PATH" "$DOMAIN_FILE" "$VERSION_FILE" "${WORK_DIR}/config.example.yaml" "$SCRIPT_LINK"
+  rm -f "$BIN_PATH" "${BIN_PATH}.new" "$CONFIG_PATH" "$DOMAIN_FILE" "$VERSION_FILE" "${WORK_DIR}/config.example.yaml"
   rm -rf "$BACKUP_DIR"
   LOCAL_VER=""
 
@@ -2320,7 +2273,7 @@ header() {
   ((key_cnt > 0)) && key_lbl="API Key ${key_cnt} 个" || key_lbl="API Key 未设"
   svc_ctl is-enabled && auto_lbl="开启" || auto_lbl="关闭"
 
-  local st_plain v_lbl="" shortcut_tag=""
+  local st_plain v_lbl=""
   if svc_ctl is-active; then
     st_plain="● 运行中"
   elif [[ -f $SERVICE_PATH && -x $BIN_PATH ]]; then
@@ -2331,17 +2284,15 @@ header() {
     st_plain="○ 未安装"
   fi
   [[ ! $ver =~ ^(未安装|未知)$ ]] && v_lbl="v${ver}"
-  [[ -x $SCRIPT_LINK ]] && shortcut_tag="cpapi"
 
   _str_width "$st_plain"
   local st_w="$_W"
-  local title_len=$((17 + st_w + (${#v_lbl} > 0 ? ${#v_lbl} + 2 : 0) + (${#shortcut_tag} > 0 ? ${#shortcut_tag} + 3 : 0)))
+  local title_len=$((17 + st_w + (${#v_lbl} > 0 ? ${#v_lbl} + 2 : 0)))
   fill=$((UI_W - title_len))
   ((fill < 2)) && fill=2
 
   printf "${C}╭─${N} ${B}CLIProxyAPI${N}  %s" "$(fmt_status)"
   if [[ -n $v_lbl ]]; then printf "  ${D}%s${N}" "$v_lbl"; fi
-  if [[ -n $shortcut_tag ]]; then printf " ${D}· %s${N}" "$shortcut_tag"; fi
   printf " ${C}%s${N}\n" "$(_repeat_ch '─' "$fill")"
 
   printf "${C}│${N}  ${D}%s · %s · 域名: %s${N}\n" "$LISTEN_ADDR" "${OS_SHORT:-$OS_NAME}" "$dom_lbl"
@@ -2370,7 +2321,6 @@ main() {
   check_os
   acquire_lock
   ensure_deps || exit 1
-  setup_shortcut
 
   local toast_fn="" toast_msg=""
   while true; do
@@ -2393,11 +2343,7 @@ main() {
     case "$REPLY" in
       "" | ENTER) continue ;;
       0 | q | Q | ESC)
-        if [[ -x $SCRIPT_LINK ]]; then
-          bye "已退出 CLIProxyAPI 管理面板（输入 cpapi 可再次打开）"
-        else
-          bye "已退出 CLIProxyAPI 管理面板"
-        fi
+        bye "已退出 CLIProxyAPI 管理面板"
         ;;
       1) service_menu ;;
       2) view_status ;;
