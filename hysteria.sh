@@ -904,17 +904,21 @@ menu_uninstall() {
   svc stop
   if [ "$INIT" = systemd ]; then
     systemctl disable "$SVC" >/dev/null 2>&1
-    rm -f "/etc/systemd/system/$SVC.service"
-    systemctl daemon-reload >/dev/null 2>&1
     systemctl reset-failed "$SVC" >/dev/null 2>&1
   else
     rc-update del "$SVC" default >/dev/null 2>&1
-    rm -f "/etc/init.d/$SVC"
   fi
-  rm -f "/run/$SVC.pid" "$LOG_FILE"
+  rm -f "/etc/systemd/system/$SVC.service" "/etc/init.d/$SVC" "/run/$SVC.pid" "$LOG_FILE"
+  if [ "$INIT" = systemd ]; then systemctl daemon-reload >/dev/null 2>&1; fi
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -u "$USR" >/dev/null 2>&1
+    sleep 1
+    pkill -9 -u "$USR" >/dev/null 2>&1
+  fi
   rm -rf "$DIR"
   if [ $rmuser = 1 ]; then
     if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi
+    if id "$USR" >/dev/null 2>&1; then sleep 1; if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi; fi
   fi
   if [ $rmgroup = 1 ]; then
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
@@ -925,6 +929,7 @@ menu_uninstall() {
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户: $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组: $USR"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; else err "有残留，请检查"; fi
+  exit 0
 }
 
 # ── 主菜单 ──
