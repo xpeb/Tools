@@ -461,7 +461,7 @@ cfg_init() {
       listen_mode:$mode, listen_port:"443", password:$pw,
       bandwidth_up:"", bandwidth_down:"",
       obfs_type:"none", obfs_password:"",
-      masquerade_type:"proxy", masquerade_value:"https://news.ycombinator.com/", masquerade_rewrite_host:true,
+      masquerade_type:"none", masquerade_value:"https://news.ycombinator.com/", masquerade_rewrite_host:true,
       tls_mode:"self", cert_file:$cert, key_file:$key, cert_host:"bing.com",
       acme_domains:[], acme_email:"", share_host:"", tag:"hysteria2", disable_udp:false
     }' >"$META"
@@ -728,7 +728,11 @@ menu_masq() {
   while :; do
     screen "伪装设置"
     row "类型" "$(masq_label "$(meta_get masquerade_type)")"
-    row "内容" "$(meta_get masquerade_value)"
+    if [ "$(meta_get masquerade_type)" = none ]; then
+      row "内容" "—"
+    else
+      row "内容" "$(meta_get masquerade_value)"
+    fi
     item 1 "反向代理 (proxy)"
     item 2 "固定文本 (string)"
     item 3 "静态目录 (file)"

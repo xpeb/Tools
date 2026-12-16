@@ -327,7 +327,13 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 cfg_init() {
   mkdir -p "$DIR"
   if [ ! -f "$CFG" ] || ! jq -e '(.servers | type) == "array"' "$CFG" >/dev/null 2>&1; then
-    jq -n '{servers:[],timeout:300,udp_timeout:300,no_delay:true,fast_open:false,ipv6_only:false}' >"$CFG"
+    local pw addr
+    addr=$(has_v6_global && echo "::" || echo "0.0.0.0")
+    pw=$(gen_pass "2022-blake3-aes-256-gcm")
+    jq -n --arg a "$addr" --arg pw "$pw" '{
+      servers:[{server:$a,server_port:8388,password:$pw,method:"2022-blake3-aes-256-gcm",mode:"tcp_and_udp",remarks:"ss-8388"}],
+      timeout:300,udp_timeout:300,no_delay:false,fast_open:false,ipv6_only:false
+    }' >"$CFG"
   fi
   [ -f "$META" ] || echo '{}' >"$META"
   fix_perms
@@ -899,6 +905,7 @@ main() {
     cfg_init
     svc_write
     ok "安装完成"
+    reload || warn "服务启动失败，请检查日志"
   else
     cfg_init
     refresh_ver

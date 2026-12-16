@@ -347,7 +347,7 @@ meta_update() { if jq "$@" "$META" >"$META.tmp" 2>/dev/null; then mv -f "$META.t
 
 gen_pass() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 
-valid_user_name() { [[ "${1:-}" =~ ^[A-Za-z0-9_.@-]{1,32}$ ]]; }
+valid_user_name() { local _n="${1:-}"; [ -n "$_n" ] || return 1; [ "$(printf '%s' "$_n" | wc -c | tr -d ' ')" -le 64 ]; }
 
 ask_user_pass() {
   local _v=$1 _def _p _bytes
@@ -368,7 +368,7 @@ spec_bounds() {
   [[ $s =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]] || return 1
   if [[ $s == *-* ]]; then a=${s%-*}; b=${s#*-}; else a=$s; b=$s; fi
   a=$((10#$a)); b=$((10#$b))
-  [ "$a" -ge 1 ] && [ "$a" -le 65535 ] && [ "$b" -ge 1 ] && [ "$b" -le 65535 ] && [ "$a" -le "$b" ] || return 1
+  [ "$a" -ge 1025 ] && [ "$a" -le 65535 ] && [ "$b" -ge 1025 ] && [ "$b" -le 65535 ] && [ "$a" -le "$b" ] || return 1
   printf '%s %s\n' "$a" "$b"
 }
 
@@ -396,7 +396,7 @@ cfg_init() {
     local pw
     pw=$(gen_pass)
     jq -n --arg pw "$pw" '{
-      portBindings:[{port:8964,protocol:"TCP"},{port:8964,protocol:"UDP"}],
+      portBindings:[{port:8964,protocol:"TCP"},{port:8965,protocol:"UDP"}],
       users:[{name:"mieru",password:$pw}],
       loggingLevel:"INFO",
       mtu:1400,
@@ -553,7 +553,7 @@ menu_users() {
       1)
         ask name "用户名${D}(q=返回)${N}" "user$((n + 1))"
         is_q "$name" && continue
-        valid_user_name "$name" || { err "用户名无效 (1-32 位字母数字 ._@-)"; continue; }
+        valid_user_name "$name" || { err "用户名无效 (1-64 字节)"; continue; }
         if jq -e --arg n "$name" '.users|any(.name==$n)' "$CFG" >/dev/null 2>&1; then
           err "用户已存在"; continue
         fi
@@ -601,7 +601,7 @@ menu_ports() {
       1)
         choose proto "协议" "TCP" "UDP" || continue
         case $proto in 1) proto=TCP ;; *) proto=UDP ;; esac
-        ask spec "端口/范围${D}(如 8964 或 20000-20010，q=返回)${N}" ""
+        ask spec "端口/范围${D}(1025-65535，如 8964 或 20000-20010，q=返回)${N}" ""
         is_q "$spec" && continue
         bounds=$(spec_bounds "$spec") || { err "端口格式无效"; continue; }
         read -r s e <<<"$bounds"

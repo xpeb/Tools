@@ -728,7 +728,12 @@ menu_edit() {
         opts+=("更换证书"); acts+=(cert)
         opts+=("重置密码"); acts+=(pw)
         ;;
-      snell) opts+=("重置 PSK"); acts+=(pw) ;;
+      snell)
+        opts+=("重置 PSK"); acts+=(pw)
+        if [ "$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.version // empty' "$CFG")" = 5 ]; then
+          opts+=("修改混淆"); acts+=(obfs)
+        fi
+        ;;
     esac
 
     screen "修改入站"
@@ -739,7 +744,7 @@ menu_edit() {
       shadowsocks) row 类型 "Shadowsocks" ;;
       hysteria2) row 类型 "Hysteria2 / TLS$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|if .obfs.type then " / " + (.obfs.type|ascii_upcase) else "" end' "$CFG")" ;;
       anytls) row 类型 "AnyTLS / TLS" ;;
-      snell) row 类型 "Snell" ;;
+      snell) row 类型 "Snell$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|" · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" else "" end)' "$CFG")" ;;
     esac
     choose f "修改项目" "${opts[@]}" || break
     case ${acts[$((f-1))]} in
@@ -796,6 +801,16 @@ menu_edit() {
         reload
         ;;
       obfs)
+        if [ "$proto" = snell ]; then
+          choose oc "Snell 混淆" "关闭" "HTTP 混淆" || continue
+          if [ "$oc" = 1 ]; then
+            new=$(jq --arg t "$tag" '.inbounds |= map(if .tag==$t then del(.obfs_mode) else . end)' "$CFG")
+          else
+            new=$(jq --arg t "$tag" '.inbounds |= map(if .tag==$t then .obfs_mode="http" else . end)' "$CFG")
+          fi
+          cfg_commit "$new" || continue
+          ok "混淆已更新"; reload; continue
+        fi
         choose oc "混淆方式" "关闭" "Salamander" "Gecko" || continue
         case $oc in
           1)
@@ -1014,14 +1029,18 @@ add_anytls() { add_tls_pw anytls anytls tcp '[]' 1.2; }
 
 # Snell 需 sing-box 1.14+
 add_snell() {
-  local t v port psk tag ib
+  local t o v port psk tag ib obfs=""
   choose t "协议版本" "版本 5" "版本 6" || return
   case $t in 1) v=5 ;; 2) v=6 ;; esac
+  if [ "$v" = 5 ]; then
+    choose o "Snell 混淆" "关闭" "HTTP 混淆" || o=1
+    [ "$o" = 2 ] && obfs=http
+  fi
   ask_port port tcp 8388 || return
   psk=$(openssl rand -hex 16)
   tag="snell-$port"
-  ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --argjson v "$v" --arg k "$psk" \
-    '{type:"snell",tag:$tag,listen_port:$port,version:$v,psk:$k}')
+  ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --argjson v "$v" --arg k "$psk" --arg ob "$obfs" \
+    '{type:"snell",tag:$tag,listen_port:$port,version:$v,psk:$k} + (if $ob != "" then {obfs_mode:$ob} else {} end)')
   commit_inbound "$tag" "$ib" '{}'
 }
 
@@ -1039,11 +1058,11 @@ menu_add() {
 # Hy2/AnyTLS 自签加 insecure=1，Hy2 另加 pinSHA256
 # Snell 输出 Surge 节点配置
 link_of() {   # link_of 标签 主机 [备注后缀]
-  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw
+  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw snell_obfs
   {
     read -r proto; read -r port; read -r cred; read -r flow; read -r net; read -r path; read -r gsvc
     read -r sec; read -r sni; read -r sid; read -r pbk; read -r ssm; read -r ssp; read -r psk; read -r ver
-    read -r obfs_type; read -r obfs_pw
+    read -r obfs_type; read -r obfs_pw; read -r snell_obfs
   } < <(jq -rs --arg t "$tag" '
     (.[0].inbounds[]|select(.tag==$t)) as $i | (.[1][$t] // {}) as $x
     | $i.users[0] as $u | $i.tls as $s | $i.transport as $r
@@ -1054,7 +1073,7 @@ link_of() {   # link_of 标签 主机 [备注后缀]
         ((if $s.reality.enabled == true then $s.server_name else $x.host end) // ""),
         ($s.reality.short_id[0] // ""), ($x.pbk // ""),
         ($i.method // ""), ($i.password // ""), ($i.psk // ""), (($i.version // "")|tostring),
-        ($i.obfs.type // ""), ($i.obfs.password // "") ] | .[]' "$CFG" "$META")
+        ($i.obfs.type // ""), ($i.obfs.password // ""), ($i.obfs_mode // "") ] | .[]' "$CFG" "$META")
   [ -n "$proto" ] || return 1
   name=$(urlenc "$tag$sfx")
   uh=$host; [[ $host == *:* ]] && uh="[$host]"
@@ -1087,7 +1106,11 @@ link_of() {   # link_of 标签 主机 [备注后缀]
       fi
       echo "$proto://$(urlenc "$cred")@$uh:$port/?$q#$name" ;;
     snell)
-      echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver" ;;
+      if [ "$snell_obfs" = http ]; then
+        echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver, obfs=http"
+      else
+        echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver"
+      fi ;;
   esac
 }
 
@@ -1101,7 +1124,7 @@ show_link() {
        elif .type=="shadowsocks" then "Shadowsocks · " + .method
        elif .type=="hysteria2" then "Hysteria2" + (if .obfs.type then " · " + (.obfs.type|ascii_upcase) else "" end)
        elif .type=="anytls" then "AnyTLS"
-       else "Snell · v\(.version)" end),
+       else "Snell · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" else "" end) end),
       "\(.listen_port)/" + (if .type=="hysteria2" then "udp" elif .type=="shadowsocks" then "tcp+udp" else "tcp" end),
       $h
     ] | join("\t")' "$CFG" "$META")
