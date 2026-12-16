@@ -739,7 +739,6 @@ menu_edit() {
       shadowsocks) row 类型 "Shadowsocks" ;;
       hysteria) row 类型 "Hysteria2 / TLS" ;;
     esac
-    hr
     choose f "修改项目" "${opts[@]}" || break
     case ${acts[$((f-1))]} in
       port)
@@ -826,7 +825,6 @@ menu_net() {
     screen "网络设置"
     row 监听模式 "$(listen_label "$(cur_listen)")"
     row 出口策略 "$(egress_label "$(cur_egress)")"
-    hr
     item 1 "监听模式"
     item 2 "出口策略"
     sel c
@@ -1120,7 +1118,7 @@ menu_svc() {
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "实时日志"
+    item 4 "查看实时日志"
     sel c
     case $c in
       1) reload start ;;
@@ -1496,7 +1494,6 @@ menu_relay() {
     screen "端口中转"
     row "nftables" "$(nft_state)"
     row "转发" "$([ "$(ip_forward_get)" = 1 ] && printf '%s已开启%s' "$G" "$N" || echo 未开启)"
-    hr
     i=0
     while IFS= read -r l; do
       i=$((i+1))
@@ -1504,12 +1501,11 @@ menu_relay() {
       row "$i" "$lp/$p → $dip:$dp"
     done < <(relay_lines)
     [ $i -gt 0 ] || dim "暂无规则"
-    hr
     item 1 "添加规则"
     item 2 "删除规则"
     item 3 "重载规则"
     item 4 "清除规则"
-    item 5 "卸载组件"
+    item 5 "卸载 nftables"
     sel c
     case $c in
       1) relay_add ;;
@@ -1531,9 +1527,8 @@ menu_guard() {
     row "禁止 BT/PT" "$(bt_label)"
     row "中转规则" "$(relay_count) 条"
     row "nftables" "$(nft_state)"
-    hr
-    item 1 "禁止大陆"
-    item 2 "禁止BT"
+    item 1 "禁止大陆访问"
+    item 2 "禁止 BT/PT"
     item 3 "端口中转"
     sel c
     case $c in
@@ -1631,16 +1626,13 @@ menu_main() {
     item 2 "查看入站"
     item 3 "修改入站"
     item 4 "删除入站"
-    hr
     item 5 "网络设置"
     item 6 "证书管理"
     item 7 "服务管理"
     item 8 "更新内核"
-    hr
     item 9 "送中检测"
-    item 10 "防护中转"
+    item 10 "防护与中转"
     item 11 "卸载脚本" "$R"
-    hr
     sel c 退出脚本
     case $c in
       1) menu_add; pause ;;

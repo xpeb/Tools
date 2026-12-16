@@ -545,7 +545,6 @@ menu_users() {
     if [ "${n:-0}" -eq 0 ]; then dim "暂无用户"; else
       jq -r '.users|to_entries[]|"\(.key+1)\t\(.value.name)"' "$CFG" | while IFS=$'\t' read -r i name; do printf '%-3s %s\n' "$i" "$name"; done
     fi
-    hr
     item 1 "新增用户"
     item 2 "删除用户"
     item 3 "重置密码"
@@ -595,7 +594,6 @@ menu_ports() {
         (if .value.port then (.value.port|tostring) else .value.portRange end)
       ]|@tsv' "$CFG" | while IFS=$'\t' read -r i proto spec; do printf '%-3s %-4s %s\n' "$i" "$proto" "$spec"; done
     fi
-    hr
     item 1 "新增端口"
     item 2 "删除端口"
     sel c
@@ -642,10 +640,9 @@ menu_settings() {
     h=$(meta_get share_host)
     row "分享主机" "${h:-自动}"
     row "日志级别" "$(jq -r '.loggingLevel // "INFO"' "$CFG")"
-    hr
-    item 1 "传输单元"
-    item 2 "解析策略"
-    item 3 "监听地址"
+    item 1 "修改 MTU"
+    item 2 "DNS 策略"
+    item 3 "监听 IP"
     item 4 "分享主机"
     item 5 "日志级别"
     sel c
@@ -711,11 +708,10 @@ menu_svc() {
   while :; do
     screen "服务管理"
     row "服务状态" "$(is_up && echo 运行中 || echo 已停止)"
-    hr
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "实时日志"
+    item 4 "查看实时日志"
     sel c
     case $c in
       1) reload ;;
@@ -782,13 +778,10 @@ menu_main() {
     item 1 "用户管理"
     item 2 "端口管理"
     item 3 "系统设置"
-    hr
     item 4 "分享链接"
     item 5 "服务管理"
     item 6 "更新内核"
-    hr
     item 7 "卸载脚本" "$R"
-    hr
     sel c 退出
     case $c in
       1) menu_users ;;

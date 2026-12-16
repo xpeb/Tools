@@ -1698,7 +1698,7 @@ service_menu() {
     ui_kv "服务单元" "${SERVICE_PATH}"
     echo
     printf "    ${C}[1]${N}  "; pad_print "启动服务" 18; printf "${C}[3]${N}  重启服务\n"
-    printf "    ${C}[2]${N}  "; pad_print "停止服务" 18; printf "${C}[4]${N}  开机自启\n"
+    printf "    ${C}[2]${N}  "; pad_print "停止服务" 18; printf "${C}[4]${N}  切换开机自启\n"
     echo
     printf "    ${D}[0]  返回主菜单${N}\n"
     show_toast "$toast_fn" "$toast_msg"
@@ -1873,9 +1873,9 @@ config_manage() {
     ui_kv "远程管理" "${allow_rem:-未设置}"
     ui_kv "客户端 Key" "${key_cnt} 个"
     echo
-    printf "    ${C}[1]${N}  "; pad_print "查看密钥" 22; printf "${C}[4]${N}  重置密钥\n"
-    printf "    ${C}[2]${N}  "; pad_print "新增密钥" 22; printf "${C}[5]${N}  远程管理\n"
-    printf "    ${C}[3]${N}  "; pad_print "删除密钥" 22; printf "${C}[6]${N}  锁定端口\n"
+    printf "    ${C}[1]${N}  "; pad_print "查看 API Key 与端点" 22; printf "${C}[4]${N}  重置管理密钥\n"
+    printf "    ${C}[2]${N}  "; pad_print "新增客户端 API Key" 22; printf "${C}[5]${N}  切换远程管理开关\n"
+    printf "    ${C}[3]${N}  "; pad_print "删除客户端 API Key" 22; printf "${C}[6]${N}  校验并锁定本地端口\n"
     echo
     printf "    ${D}[0]  返回主菜单${N}\n"
     show_toast "$toast_fn" "$toast_msg"
@@ -2028,9 +2028,9 @@ backup_manage() {
   local toast_fn="" toast_msg=""
   while true; do
     title "备份、还原与版本回滚"
-    printf "    ${C}[1]${N}  "; pad_print "创建备份" 20; printf "${C}[4]${N}  还原凭据\n"
-    printf "    ${C}[2]${N}  "; pad_print "版本回滚" 20; printf "${C}[5]${N}  备份列表\n"
-    printf "    ${C}[3]${N}  "; pad_print "还原配置" 20; printf "${R}[6]${N}  清空备份\n"
+    printf "    ${C}[1]${N}  "; pad_print "创建完整备份" 20; printf "${C}[4]${N}  还原凭据归档\n"
+    printf "    ${C}[2]${N}  "; pad_print "历史版本回滚" 20; printf "${C}[5]${N}  查看备份列表\n"
+    printf "    ${C}[3]${N}  "; pad_print "还原配置文件" 20; printf "${R}[6]${N}  清空历史备份\n"
     echo
     printf "    ${D}[0]  返回主菜单${N}\n"
     show_toast "$toast_fn" "$toast_msg"
@@ -2384,7 +2384,6 @@ main() {
     printf "    ${C}[4]${N}  "; pad_print "密钥配置" 23; printf "${R}[9]${N}  彻底卸载\n"
     printf "    ${C}[5]${N}  "; pad_print "反代指引" 23; printf "${D}[0]  退出面板${N}\n"
     echo
-    printf "  %s\n" "$RULE"
     printf "  ${D}单键直达 · 按 [0/q/Esc] 退出${N}\n"
     show_toast "$toast_fn" "$toast_msg"
     toast_fn=""

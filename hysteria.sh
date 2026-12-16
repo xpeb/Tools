@@ -602,11 +602,10 @@ menu_basic() {
     row "认证密码" "$(meta_get password)"
     row "带宽限制" "$(bw_label)"
     row "UDP 转发" "$([ "$(meta_get disable_udp)" = true ] && echo 关闭 || echo 开启)"
-    hr
-    item 1 "监听端口"
-    item 2 "认证密码"
-    item 3 "带宽限制"
-    item 4 "转发开关"
+    item 1 "修改监听端口"
+    item 2 "修改认证密码"
+    item 3 "设置带宽限制"
+    item 4 "切换 UDP 转发"
     sel c
     case $c in
       1)
@@ -665,10 +664,9 @@ menu_tls() {
         row "到期时间" "$(cert_end "$cert") · $([ "$(meta_get tls_mode)" = self ] || is_self "$cert" && echo 自签 || echo 正式)"
       fi
     fi
-    hr
-    item 1 "自签证书"
+    item 1 "生成自签证书"
     item 2 "导入证书"
-    item 3 "自动签发"
+    item 3 "ACME 自动签发"
     sel c
     case $c in
       1)
@@ -731,11 +729,10 @@ menu_masq() {
     screen "伪装设置"
     row "类型" "$(masq_label "$(meta_get masquerade_type)")"
     row "内容" "$(meta_get masquerade_value)"
-    hr
-    item 1 "反向代理"
-    item 2 "固定文本"
-    item 3 "静态目录"
-    item 4 "关闭伪装"
+    item 1 "反向代理 (proxy)"
+    item 2 "固定文本 (string)"
+    item 3 "静态目录 (file)"
+    item 4 "关闭伪装 (404)"
     sel c
     case $c in
       1)
@@ -783,10 +780,9 @@ menu_obfs() {
     row "类型" "$(obfs_label "$(meta_get obfs_type)")"
     ot=$(meta_get obfs_type)
     [ "$ot" != none ] && row "混淆密码" "$(meta_get obfs_password)"
-    hr
     item 1 "关闭混淆"
-    item 2 "蝾螈混淆"
-    item 3 "壁虎混淆"
+    item 2 "Salamander 混淆"
+    item 3 "Gecko 混淆"
     sel c
     case $c in
       1)
@@ -817,9 +813,8 @@ menu_net() {
     old=$(meta_get share_host)
     row "分享主机" "${old:-自动}"
     row "节点名称" "$(meta_get tag)"
-    hr
     item 1 "监听模式"
-    item 2 "分享主机"
+    item 2 "分享主机 (域名/IP)"
     item 3 "节点名称"
     sel c
     case $c in
@@ -864,11 +859,10 @@ menu_svc() {
   while :; do
     screen "服务管理"
     row "服务状态" "$(is_up && echo 运行中 || echo 已停止)"
-    hr
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "实时日志"
+    item 4 "查看实时日志"
     sel c
     case $c in
       1) reload ;;
@@ -935,17 +929,14 @@ menu_main() {
     BUF=
     screen
     item 1 "基本设置"
-    item 2 "证书管理"
+    item 2 "TLS 证书"
     item 3 "伪装设置"
     item 4 "混淆设置"
     item 5 "网络设置"
     item 6 "分享链接"
-    hr
     item 7 "服务管理"
     item 8 "更新内核"
-    hr
     item 9 "卸载脚本" "$R"
-    hr
     sel c 退出
     case $c in
       1) menu_basic ;;

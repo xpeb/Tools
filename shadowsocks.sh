@@ -679,11 +679,10 @@ menu_edit() {
     row "加密" "$method"
     row "端口" "$port/$(mode_proto "$modev")"
     row "密码" "$password"
-    hr
     item 1 "修改端口"
     item 2 "修改密码"
-    item 3 "修改加密"
-    item 4 "修改传输"
+    item 3 "修改加密方式"
+    item 4 "修改传输模式"
     item 5 "修改备注"
     sel c
     case $c in
@@ -756,10 +755,9 @@ menu_net() {
     row "分享主机" "${old:-自动}"
     new=$(jq -r '.fast_open // false' "$CFG" 2>/dev/null)
     row "TCP Fast Open" "$([ "$new" = true ] && echo 开启 || echo 关闭)"
-    hr
     item 1 "监听模式"
-    item 2 "分享主机"
-    item 3 "快速打开"
+    item 2 "分享主机 (域名/IP)"
+    item 3 "TCP Fast Open"
     sel c
     case $c in
       1) choose t "监听模式" "双栈" "仅 IPv4" "仅 IPv6" && set_listen "${LM[$((t - 1))]}" ;;
@@ -791,11 +789,10 @@ menu_svc() {
   while :; do
     screen "服务管理"
     row "服务状态" "$(is_up && echo 运行中 || echo 已停止)"
-    hr
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "实时日志"
+    item 4 "查看实时日志"
     sel c
     case $c in
       1) reload start ;;
@@ -865,13 +862,10 @@ menu_main() {
     item 2 "查看入站"
     item 3 "修改入站"
     item 4 "删除入站"
-    hr
     item 5 "网络设置"
     item 6 "服务管理"
     item 7 "更新内核"
-    hr
     item 8 "卸载脚本" "$R"
-    hr
     sel c 退出
     case $c in
       1) menu_add; pause ;;
