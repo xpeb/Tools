@@ -697,7 +697,7 @@ set_egress() {
 }
 
 menu_edit() {
-  local tag proto port net sec cur d path gsvc new newtag newport id pw f edited=0 portk method n
+  local tag proto port net sec cur d path gsvc new newtag newport id pw f edited=0 portk method n oc otype opw
   local -a opts acts
   screen "修改入站"
   pick_tag || return
@@ -719,7 +719,12 @@ menu_edit() {
         opts+=("重置 UUID"); acts+=(uuid)
         ;;
       shadowsocks) opts+=("重置密码"); acts+=(pw) ;;
-      hysteria2|anytls)
+      hysteria2)
+        opts+=("更换证书"); acts+=(cert)
+        opts+=("重置密码"); acts+=(pw)
+        opts+=("修改混淆"); acts+=(obfs)
+        ;;
+      anytls)
         opts+=("更换证书"); acts+=(cert)
         opts+=("重置密码"); acts+=(pw)
         ;;
@@ -732,7 +737,7 @@ menu_edit() {
     case $proto in
       vless) row 类型 "VLESS / $net${sec:+ / $sec}" ;;
       shadowsocks) row 类型 "Shadowsocks" ;;
-      hysteria2) row 类型 "Hysteria2 / TLS" ;;
+      hysteria2) row 类型 "Hysteria2 / TLS$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|if .obfs.type then " / " + (.obfs.type|ascii_upcase) else "" end' "$CFG")" ;;
       anytls) row 类型 "AnyTLS / TLS" ;;
       snell) row 类型 "Snell" ;;
     esac
@@ -789,6 +794,26 @@ menu_edit() {
         new=$(jq --arg t "$tag" --arg d "$d" '.inbounds |= map(if .tag==$t then .tls.server_name=$d | .tls.reality.handshake.server=$d else . end)' "$CFG")
         cfg_commit "$new" || continue
         ok "伪装域名已更新"
+        reload
+        ;;
+      obfs)
+        choose oc "混淆方式" "关闭" "Salamander" "Gecko" || continue
+        case $oc in
+          1)
+            new=$(jq --arg t "$tag" '.inbounds |= map(if .tag==$t then del(.obfs) else . end)' "$CFG")
+            ;;
+          2|3)
+            [ "$oc" = 2 ] && otype=salamander || otype=gecko
+            opw=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.obfs.password // empty' "$CFG")
+            [ -n "$opw" ] || opw=$(openssl rand -hex 16)
+            ask opw "混淆密码${D}(回车随机，0=返回)${N}" "$opw"
+            [ "$opw" = 0 ] && continue
+            [ -n "$opw" ] || { err "混淆密码不能为空"; continue; }
+            new=$(jq --arg t "$tag" --arg ty "$otype" --arg p "$opw"               '.inbounds |= map(if .tag==$t then .obfs={type:$ty,password:$p} else . end)' "$CFG")
+            ;;
+        esac
+        cfg_commit "$new" || continue
+        ok "混淆已更新"
         reload
         ;;
       cert)
@@ -962,7 +987,31 @@ add_tls_pw() {
     {type:$ty,tag:$tag,listen_port:$port,users:[{name:$tag,password:$p}],tls:$tls}')
   commit_inbound "$tag" "$ib" "$(host_meta)"
 }
-add_hy2()    { add_tls_pw hysteria2 hy2 udp '["h3"]' 1.3; }
+add_hy2() {
+  local port pw tag ib oc otype="" opw=""
+  pick_cert || return
+  ask_port port udp 8443 udp || return
+  choose oc "混淆方式" "关闭" "Salamander" "Gecko" || oc=1
+  case $oc in
+    2) otype=salamander ;;
+    3) otype=gecko ;;
+    *) otype="" ;;
+  esac
+  if [ -n "$otype" ]; then
+    opw=$(openssl rand -hex 16)
+    ask opw "混淆密码${D}(回车随机，0=返回)${N}" "$opw"
+    [ "$opw" = 0 ] && return
+    [ -n "$opw" ] || { err "混淆密码不能为空"; return; }
+  fi
+  pw=$(openssl rand -hex 16)
+  tag="hy2-$port"
+  ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --arg p "$pw" --argjson tls "$(tls_json '["h3"]' 1.3)" '
+    {type:"hysteria2",tag:$tag,listen_port:$port,users:[{name:$tag,password:$p}],tls:$tls}')
+  if [ -n "$otype" ]; then
+    ib=$(jq -c --arg t "$otype" --arg p "$opw" '.obfs={type:$t,password:$p}' <<<"$ib")
+  fi
+  commit_inbound "$tag" "$ib" "$(host_meta)"
+}
 add_anytls() { add_tls_pw anytls anytls tcp '[]' 1.2; }
 
 # Snell 需 sing-box 1.14+
@@ -992,10 +1041,11 @@ menu_add() {
 # Hy2/AnyTLS 自签加 insecure=1，Hy2 另加 pinSHA256
 # Snell 输出 Surge 节点配置
 link_of() {   # link_of 标签 主机 [备注后缀]
-  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh
+  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw
   {
     read -r proto; read -r port; read -r cred; read -r flow; read -r net; read -r path; read -r gsvc
     read -r sec; read -r sni; read -r sid; read -r pbk; read -r ssm; read -r ssp; read -r psk; read -r ver
+    read -r obfs_type; read -r obfs_pw
   } < <(jq -rs --arg t "$tag" '
     (.[0].inbounds[]|select(.tag==$t)) as $i | (.[1][$t] // {}) as $x
     | $i.users[0] as $u | $i.tls as $s | $i.transport as $r
@@ -1005,7 +1055,8 @@ link_of() {   # link_of 标签 主机 [备注后缀]
         (if $s.reality.enabled == true then "reality" else "tls" end),
         ((if $s.reality.enabled == true then $s.server_name else $x.host end) // ""),
         ($s.reality.short_id[0] // ""), ($x.pbk // ""),
-        ($i.method // ""), ($i.password // ""), ($i.psk // ""), (($i.version // "")|tostring) ] | .[]' "$CFG" "$META")
+        ($i.method // ""), ($i.password // ""), ($i.psk // ""), (($i.version // "")|tostring),
+        ($i.obfs.type // ""), ($i.obfs.password // "") ] | .[]' "$CFG" "$META")
   [ -n "$proto" ] || return 1
   name=$(urlenc "$tag$sfx")
   uh=$host; [[ $host == *:* ]] && uh="[$host]"
@@ -1033,6 +1084,9 @@ link_of() {   # link_of 标签 主机 [备注后缀]
         q+="&insecure=1"
         if [ "$proto" = hysteria2 ]; then pin=$(cert_pin "$CERTS/$sni.crt"); [ -n "$pin" ] && q+="&pinSHA256=$pin"; fi
       fi
+      if [ "$proto" = hysteria2 ] && [ -n "$obfs_type" ]; then
+        q+="&obfs=$obfs_type&obfs-password=$(urlenc "$obfs_pw")"
+      fi
       echo "$proto://$(urlenc "$cred")@$uh:$port/?$q#$name" ;;
     snell)
       echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver" ;;
@@ -1047,7 +1101,7 @@ show_link() {
       (if .type=="vless" then
          "VLESS · \((.transport.type // "tcp")|ascii_upcase) · " + (if .tls.reality.enabled == true then "REALITY" else "TLS" end)
        elif .type=="shadowsocks" then "Shadowsocks · " + .method
-       elif .type=="hysteria2" then "Hysteria2"
+       elif .type=="hysteria2" then "Hysteria2" + (if .obfs.type then " · " + (.obfs.type|ascii_upcase) else "" end)
        elif .type=="anytls" then "AnyTLS"
        else "Snell · v\(.version)" end),
       "\(.listen_port)/" + (if .type=="hysteria2" then "udp" elif .type=="shadowsocks" then "tcp+udp" else "tcp" end),
