@@ -1540,7 +1540,7 @@ check_f2b_install() {
     err "Fail2Ban 处于残缺状态：命令存在但 /etc/fail2ban 目录缺失"
     screen "Fail2Ban 修复"
     dim "可能是之前的卸载操作没有清理干净"
-    choose f2b_fix_opt "请选择操作" "重新安装修复" "强制卸载残留" || return 1
+    choose f2b_fix_opt "请选择操作" "重新安装" "强制卸载" || return 1
     case "$f2b_fix_opt" in
       1)
         ok "正在重新安装 Fail2Ban..."
@@ -2090,15 +2090,15 @@ manage_fail2ban_menu() {
     VAL_BAN=$(get_f2b_conf "bantime")
     VAL_FIND=$(get_f2b_conf "findtime")
     screen "Fail2Ban 防护管理 · $(get_fail2ban_status)"
-    item 1 "最大重试次数   [${Y}${VAL_MAX:-默认}${N}]"
-    item 2 "初始封禁时间   [${Y}$(fmt_f2b_unit "${VAL_BAN:-默认}" "time")${N}]"
-    item 3 "检测时间窗口   [${Y}$(fmt_f2b_unit "${VAL_FIND:-默认}" "time")${N}]"
-    item 4 "手动解封 IP"
-    item 5 "IP 白名单管理"
-    item 6 "查看封禁日志"
-    item 7 "指数递增封禁设置"
-    item 8 "启用 / 停止 服务"
-    item 9 "卸载 Fail2Ban" "$R"
+    item 1 "重试次数   [${Y}${VAL_MAX:-默认}${N}]"
+    item 2 "封禁时间   [${Y}$(fmt_f2b_unit "${VAL_BAN:-默认}" "time")${N}]"
+    item 3 "检测窗口   [${Y}$(fmt_f2b_unit "${VAL_FIND:-默认}" "time")${N}]"
+    item 4 "手动解封"
+    item 5 "放行名单"
+    item 6 "封禁日志"
+    item 7 "递增封禁"
+    item 8 "服务开关"
+    item 9 "卸载防护" "$R"
     hr
     sel choice 返回
     if is_q "$choice" || [ "${choice:-0}" = "0" ]; then return; fi
@@ -2369,11 +2369,11 @@ install_key_menu() {
     if [[ "${root_login,,}" == "no" ]]; then
       warn "PermitRootLogin=no，root 无法使用密钥登录"
     fi
-    item 1 "GitHub 公钥导入"
-    item 2 "本地生成 ED25519 密钥"
-    item 3 "HTTPS URL 公钥导入"
-    item 4 "管理已存公钥${key_count_label}"
-    item 5 "密钥登录开关 ${pubkey_label}"
+    item 1 "账号导入"
+    item 2 "本地生成"
+    item 3 "链接导入"
+    item 4 "公钥管理${key_count_label}"
+    item 5 "密钥开关 ${pubkey_label}"
     hr
     sel key_opt 返回
     key_opt=${key_opt:-0}
@@ -3175,7 +3175,7 @@ run_system_cleanup() {
   find /tmp -xdev -mindepth 1 -maxdepth 1 -type l -mtime +7 -delete 2>/dev/null || true
   if command -v docker &>/dev/null; then
     warn "Docker 清理将删除未使用镜像并清空容器日志"
-    choose cleanup_choice "Docker 清理" "清理未使用镜像并清空容器日志" "跳过" || cleanup_choice=2
+    choose cleanup_choice "Docker 清理" "清理镜像" "暂不清理" || cleanup_choice=2
     case "$cleanup_choice" in
       1)
         ask docker_cleanup_confirm "输入 DELETE 确认清理"
@@ -3544,8 +3544,8 @@ manage_docker() {
       warn "无法读取仓库版本"
     fi
     hr
-    item 1 "更新 Docker/Compose"
-    item 2 "卸载 Docker/Compose" "$R"
+    item 1 "更新容器"
+    item 2 "卸载容器" "$R"
     hr
     sel action 返回
     action=${action:-0}
@@ -3789,14 +3789,14 @@ main_menu() {
   local choice="" exit_msg="已退出 VPS 管理面板"
   while true; do
     screen
-    item 1 "SSH 密钥"
+    item 1 "密钥管理"
     item 2 "密码登录"
-    item 3 "SSH 端口"
-    item 4 "Fail2Ban"
-    item 5 "BBR 加速"
+    item 3 "端口管理"
+    item 4 "登录防护"
+    item 5 "网络加速"
     hr
-    item 6 "zRAM 压缩"
-    item 7 "Docker 管理"
+    item 6 "内存压缩"
+    item 7 "容器管理"
     item 8 "系统清理"
     item 9 "时区设置"
     item 10 "综合状态"

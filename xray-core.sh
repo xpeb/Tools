@@ -1120,7 +1120,7 @@ menu_svc() {
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "查看实时日志"
+    item 4 "实时日志"
     sel c
     case $c in
       1) reload start ;;
@@ -1509,7 +1509,7 @@ menu_relay() {
     item 2 "删除规则"
     item 3 "重载规则"
     item 4 "清除规则"
-    item 5 "卸载 nftables"
+    item 5 "卸载组件"
     sel c
     case $c in
       1) relay_add ;;
@@ -1532,8 +1532,8 @@ menu_guard() {
     row "中转规则" "$(relay_count) 条"
     row "nftables" "$(nft_state)"
     hr
-    item 1 "禁止大陆访问"
-    item 2 "禁止 BT/PT"
+    item 1 "禁止大陆"
+    item 2 "禁止BT"
     item 3 "端口中转"
     sel c
     case $c in
@@ -1638,7 +1638,7 @@ menu_main() {
     item 8 "更新内核"
     hr
     item 9 "送中检测"
-    item 10 "防护与中转"
+    item 10 "防护中转"
     item 11 "卸载脚本" "$R"
     hr
     sel c 退出脚本

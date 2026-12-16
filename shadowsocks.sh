@@ -682,8 +682,8 @@ menu_edit() {
     hr
     item 1 "修改端口"
     item 2 "修改密码"
-    item 3 "修改加密方式"
-    item 4 "修改传输模式"
+    item 3 "修改加密"
+    item 4 "修改传输"
     item 5 "修改备注"
     sel c
     case $c in
@@ -758,8 +758,8 @@ menu_net() {
     row "TCP Fast Open" "$([ "$new" = true ] && echo 开启 || echo 关闭)"
     hr
     item 1 "监听模式"
-    item 2 "分享主机 (域名/IP)"
-    item 3 "TCP Fast Open"
+    item 2 "分享主机"
+    item 3 "快速打开"
     sel c
     case $c in
       1) choose t "监听模式" "双栈" "仅 IPv4" "仅 IPv6" && set_listen "${LM[$((t - 1))]}" ;;
@@ -795,7 +795,7 @@ menu_svc() {
     item 1 "启动服务"
     item 2 "停止服务"
     item 3 "重启服务"
-    item 4 "查看实时日志"
+    item 4 "实时日志"
     sel c
     case $c in
       1) reload start ;;
