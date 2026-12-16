@@ -398,9 +398,9 @@ render_config() {
         [ -n "$d" ] && printf '    - %s\n' "$(yqstr "$d")"
       done
       [ -n "$email" ] && printf '  email: %s\n' "$(yqstr "$email")"
-      printf '  dir: %s\n' "$(yqstr "$ACME_DIR")"
+      printf '  dir: %s\n  type: http\n' "$(yqstr "$ACME_DIR")"
     else
-      printf 'tls:\n  cert: %s\n  key: %s\n' "$(yqstr "$cert")" "$(yqstr "$key")"
+      printf 'tls:\n  cert: %s\n  key: %s\n  sniGuard: dns-san\n' "$(yqstr "$cert")" "$(yqstr "$key")"
     fi
     printf 'auth:\n  type: password\n  password: %s\n' "$(yqstr "$pw")"
     if [ -n "$up" ] || [ -n "$down" ]; then
@@ -422,7 +422,8 @@ render_config() {
         printf 'masquerade:\n  type: file\n  file:\n    dir: %s\n' "$(yqstr "$mv")"
         ;;
     esac
-    if [ "$disable_udp" = true ]; then printf 'disableUDP: true\n'; fi
+    printf 'disableUDP: %s\nspeedTest: false\nudpIdleTimeout: 60s\ncongestion:\n  type: bbr\n  bbrProfile: standard\n' "$disable_udp"
+    printf 'quic:\n  initStreamReceiveWindow: 8388608\n  maxStreamReceiveWindow: 8388608\n  initConnReceiveWindow: 20971520\n  maxConnReceiveWindow: 20971520\n  maxIdleTimeout: 30s\n  maxIncomingStreams: 1024\n  disablePathMTUDiscovery: false\n  disableStatelessReset: false\n'
   } >"$out"
   return 0
 }
