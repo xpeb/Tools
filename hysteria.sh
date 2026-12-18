@@ -26,6 +26,15 @@ CERTS=$DIR/certs
 ACME_DIR=$DIR/acme
 MARK=$DIR/.created
 LOG_FILE=/run/$SVC.log
+RELAY_CONF=$DIR/relay.conf
+RELAY_NFT=$DIR/relay.nft
+RELAY_IPFWD=$DIR/relay.ipfwd
+NFT_MARK=$DIR/.nft-installed
+GUARD_MARK=$DIR/.cn-block
+GUARD_LIST=$DIR/cn.zone
+NFT_TABLE=${SVC}_relay
+GUARD_TABLE=${SVC}_guard
+NFT_SVC=$SVC-relay
 
 PM=; INIT=; ARCH=; VER=; IP4=; IP6=; IPDONE=; HRS=; BUF=
 LM=(dual v4 v6)
@@ -291,6 +300,7 @@ reload() {
   svc restart
   sleep 1
   is_up || { sleep 1; is_up; } || { err "启动失败，请查看日志"; return 1; }
+  guard_refresh
   ok "运行中"
 }
 
@@ -894,14 +904,16 @@ menu_update() {
 
 # ── 卸载 ──
 menu_uninstall() {
-  local rmuser=0 rmgroup=0 left=0 p
+  local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
   yn "确认卸载全部数据?" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
   fi
+  [ -f "$NFT_MARK" ] && rmnft=1
   svc stop
+  nft_svc_remove
   if [ "$INIT" = systemd ]; then
     systemctl disable "$SVC" >/dev/null 2>&1
     systemctl reset-failed "$SVC" >/dev/null 2>&1
@@ -916,6 +928,9 @@ menu_uninstall() {
     pkill -9 -u "$USR" >/dev/null 2>&1
   fi
   rm -rf "$DIR"
+  if [ $rmnft = 1 ]; then
+    nft_pkg_remove || warn "卸载 nftables 失败"
+  fi
   if [ $rmuser = 1 ]; then
     if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi
     if id "$USR" >/dev/null 2>&1; then sleep 1; if [ "$PM" = apt ]; then userdel "$USR" >/dev/null 2>&1; else deluser "$USR" >/dev/null 2>&1; fi; fi
@@ -928,8 +943,487 @@ menu_uninstall() {
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户: $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组: $USR"; left=1; fi
+  if [ $rmnft = 1 ] && nft_present; then warn "残留 nftables"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; else err "有残留，请检查"; fi
   exit 0
+}
+
+# 防护端口: Hysteria 2 仅 UDP
+guard_ports_tcp() { :; }
+guard_ports_udp() { meta_get listen_port; }
+
+# ── 防护与中转 (nftables) ──
+nft_present() { hash -r 2>/dev/null; command -v nft >/dev/null 2>&1; }
+nft_install() {
+  nft_present && return 0
+  dim "安装 nftables…"
+  pkg nftables || { err "安装 nftables 失败"; return 1; }
+  nft_present || { err "未找到 nft"; return 1; }
+  touch "$NFT_MARK"
+}
+
+nft_pkg_remove() {
+  nft_present || return 0
+  dim "卸载 nftables…"
+  if [ "$PM" = apt ]; then
+    apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
+  else
+    apk del nftables >/dev/null 2>&1
+  fi
+  ! nft_present
+}
+
+nft_state() {
+  if ! nft_present; then echo "未安装"
+  elif nft list table ip "$NFT_TABLE" >/dev/null 2>&1 || nft list table ip "$GUARD_TABLE" >/dev/null 2>&1; then
+    printf '%s规则已加载%s' "$G" "$N"
+  else echo "已安装 · 无规则"; fi
+}
+
+fetch_file() {   # fetch_file 文件 URL...
+  local f=$1 t=$1.tmp u
+  shift
+  for u; do
+    if curl -fsSL -m300 "$u" -o "$t" 2>/dev/null && [ -s "$t" ] && mv -f "$t" "$f"; then return 0; fi
+  done
+  rm -f "$t"; return 1
+}
+
+# ── 禁止大陆访问 (nftables 拦截大陆来源到代理端口) ──
+guard_fetch_cn() {
+  [ -s "$GUARD_LIST" ] && return 0
+  dim "下载大陆 IP 列表…"
+  fetch_file "$GUARD_LIST" \
+    https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
+    https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
+    || { err "下载大陆 IP 列表失败"; return 1; }
+  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
+    || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
+  chmod 644 "$GUARD_LIST"
+}
+
+guard_cn_elements() {   # nft 集合元素
+  awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+[ \t\r]*$/ {
+    if (n++) printf ",\n"
+    printf "      %s", $1
+  } END { if (n) printf "\n" }' "$GUARD_LIST"
+}
+
+cn_enabled() { [ -f "$GUARD_MARK" ]; }
+cn_label() { if cn_enabled; then printf '%s已开启%s' "$G" "$N"; else echo "已关闭"; fi; }
+
+guard_ports_summary() {
+  local t u s=
+  t=$(guard_ports_tcp | tr '\n' ' '); u=$(guard_ports_udp | tr '\n' ' ')
+  t=${t% }; u=${u% }
+  [ -n "$t" ] && s="TCP $t"
+  [ -n "$u" ] && s="${s:+$s · }UDP $u"
+  printf '%s' "${s:-无}"
+}
+
+guard_refresh() {   # 端口变化后同步规则 (静默)
+  [ -f "$GUARD_MARK" ] || return 0
+  nft_present || return 0
+  nft_apply >/dev/null 2>&1 || true
+  return 0
+}
+
+cn_set() {
+  local on=$1
+  if [ "$on" = 1 ]; then
+    nft_install || return 1
+    guard_fetch_cn || return 1
+    touch "$GUARD_MARK"
+    if ! nft_apply; then rm -f "$GUARD_MARK"; nft_apply >/dev/null 2>&1; return 1; fi
+    ok "已开启"
+  else
+    rm -f "$GUARD_MARK"
+    nft_apply || return 1
+    ok "已关闭"
+  fi
+}
+
+# ── nftables 公共应用 (防护 + 中转同一服务) ──
+ip_forward_get() { cat /proc/sys/net/ipv4/ip_forward 2>/dev/null; }
+ip_forward_on() {
+  [ "$(ip_forward_get)" = 1 ] && return 0
+  command -v sysctl >/dev/null 2>&1 && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+  [ "$(ip_forward_get)" = 1 ] || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+  [ "$(ip_forward_get)" = 1 ]
+}
+
+relay_lines() { [ -f "$RELAY_CONF" ] && awk 'NF==4' "$RELAY_CONF"; }
+relay_count() { relay_lines | wc -l | tr -d ' '; }
+valid_ipv4() {
+  local IFS=. o
+  [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
+}
+
+port_in_use() {   # port_in_use 端口 tcp|udp
+  local h; h=$(printf ':%04X' "$1")
+  if [ "$2" = udp ]; then
+    cat /proc/net/udp /proc/net/udp6 2>/dev/null | awk -v h="$h" 'substr($2,length($2)-4)==h {f=1} END{exit !f}'
+  else
+    cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v h="$h" '$4=="0A" && substr($2,length($2)-4)==h {f=1} END{exit !f}'
+  fi
+}
+
+relay_ask_port() {   # relay_ask_port 变量 类型 默认
+  local __v=$1 kind=$2 d=$3 p lbl
+  case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
+  while :; do
+    ask p "中转端口${D}($lbl，0=返回)${N}" "$d"
+    [ "$p" = 0 ] && return 1
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
+      bad "端口 1-65535"; continue
+    fi
+    p=$((10#$p))
+    if [ "$kind" != udp ] && port_in_use "$p" tcp; then bad "TCP $p 已占用"; continue; fi
+    if [ "$kind" != tcp ] && port_in_use "$p" udp; then bad "UDP $p 已占用"; continue; fi
+    printf -v "$__v" '%s' "$p"; return 0
+  done
+}
+
+nft_svc_write() {
+  local nb fwd=
+  nb=$(command -v nft)
+  grep -q "table ip $NFT_TABLE" "$RELAY_NFT" 2>/dev/null \
+    && fwd="ExecStartPre=/bin/sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward'"
+  if [ "$INIT" = systemd ]; then
+    cat >/etc/systemd/system/$NFT_SVC.service <<EOF
+[Unit]
+Description=$SVC nftables rules
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+$fwd
+ExecStartPre=-$nb delete table ip $NFT_TABLE
+ExecStartPre=-$nb delete table ip $GUARD_TABLE
+ExecStart=$nb -f $RELAY_NFT
+ExecStop=-$nb delete table ip $NFT_TABLE
+ExecStop=-$nb delete table ip $GUARD_TABLE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable $NFT_SVC >/dev/null 2>&1
+    systemctl restart $NFT_SVC >/dev/null 2>&1
+  else
+    cat >/etc/init.d/$NFT_SVC <<EOF
+#!/sbin/openrc-run
+description="$SVC nftables rules"
+start() {
+  ebegin "Loading $SVC nft rules"
+  grep -q "table ip $NFT_TABLE" "$RELAY_NFT" 2>/dev/null && echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+  $nb delete table ip $NFT_TABLE 2>/dev/null
+  $nb delete table ip $GUARD_TABLE 2>/dev/null
+  $nb -f $RELAY_NFT
+  eend \$?
+}
+stop() {
+  $nb delete table ip $NFT_TABLE 2>/dev/null
+  $nb delete table ip $GUARD_TABLE 2>/dev/null
+  eend 0
+}
+EOF
+    chmod 755 /etc/init.d/$NFT_SVC
+    rc-update add $NFT_SVC default >/dev/null 2>&1
+    rc-service $NFT_SVC restart >/dev/null 2>&1
+  fi
+}
+
+nft_svc_remove() {
+  if [ "$INIT" = systemd ]; then
+    systemctl disable --now $NFT_SVC >/dev/null 2>&1
+  else
+    rc-service $NFT_SVC stop >/dev/null 2>&1
+    rc-update del $NFT_SVC default >/dev/null 2>&1
+  fi
+  rm -f /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC /run/$NFT_SVC.pid
+  [ "$INIT" = systemd ] && systemctl daemon-reload
+  if nft_present; then
+    nft delete table ip "$NFT_TABLE" 2>/dev/null
+    nft delete table ip "$GUARD_TABLE" 2>/dev/null
+  fi
+  rm -f "$RELAY_NFT" /etc/sysctl.d/99-$SVC-relay.conf
+  if [ -f "$RELAY_IPFWD" ]; then
+    [ "$(cat "$RELAY_IPFWD" 2>/dev/null)" = 0 ] && echo 0 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+    rm -f "$RELAY_IPFWD"
+  fi
+  return 0
+}
+
+nft_apply() {
+  local tmp=$RELAY_NFT.tmp line p lp dip dp t u have_relay=0 have_guard=0
+  local -a arr=()
+  if [ -f "$RELAY_CONF" ]; then
+    while IFS= read -r line; do
+      set -- $line
+      [ $# -eq 4 ] && arr+=("$line")
+    done < "$RELAY_CONF"
+  fi
+  [ ${#arr[@]} -gt 0 ] && have_relay=1
+  cn_enabled && have_guard=1
+  if [ $have_relay = 0 ] && [ $have_guard = 0 ]; then
+    nft_svc_remove
+    return 0
+  fi
+  nft_present || { err "未安装 nftables"; return 1; }
+  if [ $have_relay = 1 ]; then
+    [ -f "$RELAY_IPFWD" ] || printf '%s\n' "$(ip_forward_get)" > "$RELAY_IPFWD"
+    ip_forward_on || warn "无法开启 IPv4 转发"
+    mkdir -p /etc/sysctl.d
+    printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-$SVC-relay.conf 2>/dev/null
+  elif [ -f "$RELAY_IPFWD" ]; then
+    [ "$(cat "$RELAY_IPFWD" 2>/dev/null)" = 0 ] && echo 0 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+    rm -f "$RELAY_IPFWD" /etc/sysctl.d/99-$SVC-relay.conf
+  fi
+  {
+    if [ $have_guard = 1 ]; then
+      printf 'table ip %s {\n' "$GUARD_TABLE"
+      printf '  set cn {\n    type ipv4_addr\n    flags interval\n    auto-merge\n    elements = {\n'
+      guard_cn_elements
+      printf '    }\n  }\n'
+      printf '  chain input {\n    type filter hook input priority 10; policy accept;\n'
+      t=$(guard_ports_tcp | tr '\n' ' ')
+      u=$(guard_ports_udp | tr '\n' ' ')
+      for p in $t; do
+        [[ $p =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]] || continue
+        printf '    ip saddr @cn tcp dport %s counter drop\n' "$p"
+      done
+      for p in $u; do
+        [[ $p =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]] || continue
+        printf '    ip saddr @cn udp dport %s counter drop\n' "$p"
+      done
+      printf '  }\n}\n'
+    fi
+    if [ $have_relay = 1 ]; then
+      printf 'table ip %s {\n' "$NFT_TABLE"
+      printf '  chain prerouting {\n'
+      printf '    type nat hook prerouting priority -100; policy accept;\n'
+      for line in "${arr[@]}"; do
+        read -r p lp dip dp <<<"$line"
+        case $p in
+          tcp)  printf '    tcp dport %s dnat to %s:%s\n' "$lp" "$dip" "$dp" ;;
+          udp)  printf '    udp dport %s dnat to %s:%s\n' "$lp" "$dip" "$dp" ;;
+          both) printf '    tcp dport %s dnat to %s:%s\n' "$lp" "$dip" "$dp"
+                printf '    udp dport %s dnat to %s:%s\n' "$lp" "$dip" "$dp" ;;
+        esac
+      done
+      printf '  }\n'
+      printf '  chain postrouting {\n'
+      printf '    type nat hook postrouting priority 100; policy accept;\n'
+      printf '    ct status dnat masquerade\n'
+      printf '  }\n}\n'
+    fi
+  } > "$tmp"
+  nft -c -f "$tmp" >/dev/null 2>&1 || { err "nft 规则无效"; rm -f "$tmp"; return 1; }
+  nft delete table ip "$NFT_TABLE" 2>/dev/null
+  nft delete table ip "$GUARD_TABLE" 2>/dev/null
+  nft -f "$tmp" 2>/dev/null || { err "nft 规则加载失败"; rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$RELAY_NFT"
+  nft_svc_write
+}
+
+relay_add() {
+  local t kind lp dip dp
+  nft_install || return 1
+  choose t "协议" "TCP+UDP" "TCP" "UDP" || return
+  case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
+  relay_ask_port lp "$kind" 10000 || return
+  while :; do
+    ask dip "目标 IP${D}(0=返回)${N}" ""
+    [ "$dip" = 0 ] && return
+    valid_ipv4 "$dip" && break
+    bad "IPv4 无效"
+  done
+  while :; do
+    ask dp "目标端口${D}(0=返回)${N}" ""
+    [ "$dp" = 0 ] && return
+    if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
+    bad "端口 1-65535"
+  done
+  dp=$((10#$dp))
+  printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
+  if ! nft_apply; then
+    sed -i '$d' "$RELAY_CONF"
+    return 1
+  fi
+  ok "已添加: $lp/$kind → $dip:$dp"
+}
+
+relay_del() {
+  local c idx line
+  local -a arr=() out
+  if [ -f "$RELAY_CONF" ]; then
+    while IFS= read -r line; do
+      set -- $line
+      [ $# -eq 4 ] && arr+=("$line")
+    done < "$RELAY_CONF"
+  fi
+  [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
+  ask c "删除序号${D}(0=返回)${N}" 0
+  [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
+  c=$((10#$c))
+  [ "$c" -eq 0 ] && return
+  if [ "$c" -lt 1 ] || [ "$c" -gt "${#arr[@]}" ]; then
+    err "序号无效"; return 1
+  fi
+  out=()
+  for idx in "${!arr[@]}"; do
+    [ "$idx" -eq "$((c - 1))" ] || out+=("${arr[$idx]}")
+  done
+  if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" > "$RELAY_CONF"; else : > "$RELAY_CONF"; fi
+  nft_apply || return 1
+  ok "已删除"
+}
+
+relay_clear() {
+  yn "确认清除全部中转规则?" n || return
+  : > "$RELAY_CONF"
+  nft_apply
+  ok "已清除"
+}
+
+nft_uninstall() {
+  local had=0
+  nft_present && had=1
+  yn "确认卸载 nftables? 将清除防护与中转规则" n || return
+  rm -f "$GUARD_MARK"
+  : > "$RELAY_CONF"
+  nft_svc_remove
+  if [ $had = 1 ]; then
+    nft_pkg_remove || { err "卸载 nftables 失败"; return 1; }
+  fi
+  rm -f "$NFT_MARK"
+  if [ $had = 0 ]; then ok "nftables 未安装，已清理规则"; else ok "已卸载 nftables"; fi
+}
+
+menu_relay() {
+  local c i l p lp dip dp
+  while :; do
+    screen "端口中转"
+    row "nftables" "$(nft_state)"
+    row "转发" "$([ "$(ip_forward_get)" = 1 ] && printf '%s已开启%s' "$G" "$N" || echo 未开启)"
+    i=0
+    if [ -f "$RELAY_CONF" ]; then
+      while IFS= read -r l; do
+        [ -n "$l" ] || continue
+        i=$((i+1))
+        read -r p lp dip dp <<<"$l"
+        row "$i" "$lp/$p → $dip:$dp"
+      done < "$RELAY_CONF"
+    fi
+    [ $i -gt 0 ] || dim "暂无规则"
+    item 1 "添加规则"
+    item 2 "删除规则"
+    item 3 "重载规则"
+    item 4 "清除规则"
+    item 5 "卸载 nftables"
+    sel c
+    case $c in
+      1) relay_add ;;
+      2) relay_del ;;
+      3) nft_apply && ok "已重载" ;;
+      4) relay_clear ;;
+      5) nft_uninstall ;;
+      0) return ;;
+      *) err "无效" ;;
+    esac
+  done
+}
+
+menu_guard() {
+  local c
+  while :; do
+    screen "防护与中转"
+    row "禁止大陆访问" "$(cn_label)"
+    row "防护端口" "$(guard_ports_summary)"
+    row "中转规则" "$(relay_count) 条"
+    row "nftables" "$(nft_state)"
+    item 1 "禁止大陆访问"
+    item 2 "端口中转"
+    sel c
+    case $c in
+      1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
+      2) menu_relay ;;
+      0) return ;;
+      *) err "无效" ;;
+    esac
+  done
+}
+
+# ── 送中检测 ──
+CN_UA_CHROME='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+CN_UA_IPHONE='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+
+curl_err_text() {
+  case $1 in
+    5) echo 代理错误 ;; 6) echo DNS 解析失败 ;; 7) echo 无法连接 ;; 28) echo 连接超时 ;;
+    35) echo TLS 握手失败 ;; 52) echo 空响应 ;; 56) echo 连接被重置 ;; 60) echo 证书校验失败 ;;
+    *) echo "curl 错误 $1" ;;
+  esac
+}
+
+# 抓取出口判定码 → CN_CODE / CN_REASON
+cn_fetch() {   # cn_fetch -4|-6 google|meta
+  local fam=$1 kind=$2 url resp rc http re ua
+  if [ "$kind" = google ]; then
+    ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
+    set -- https://www.youtube.com/premium https://www.youtube.com/
+  else
+    ua=$CN_UA_IPHONE; re='"country_code":"[A-Z]{2}"'
+    set -- https://www.instagram.com/accounts/signup/phone/ https://www.instagram.com/
+  fi
+  CN_CODE=; CN_REASON=
+  for url; do
+    resp=$(curl -sL --compressed "$fam" --connect-timeout 6 -m 12 -A "$ua" \
+      -w '\n__HTTP__%{http_code}' "$url" 2>/dev/null)
+    rc=$?
+    if [ "$rc" != 0 ]; then CN_REASON=$(curl_err_text "$rc"); continue; fi
+    http=${resp##*__HTTP__}
+    CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
+    if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
+    CN_REASON="无判定字段(HTTP $http)"
+  done
+  CN_CODE=
+  return 1
+}
+
+cn_row() {   # 名称 判定码 失败原因
+  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
+  else ok "$1: 正常 · $2"; fi
+}
+
+menu_check() {
+  local t fam g gr m mr
+  screen "送中检测"
+  choose t "检测出口" "IPv4" "IPv6" || return
+  [ "$t" = 1 ] && fam=-4 || fam=-6
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  dim "检测中…"
+  cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
+  cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
+  cn_row "Google / YouTube" "$g" "$gr"
+  cn_row "Meta / Instagram" "$m" "$mr"
+  rule
+  if [ "$g" = CN ] || [ "$m" = CN ]; then
+    local s=
+    [ "$g" = CN ] && s="Google 送中"
+    [ "$m" = CN ] && s="${s:+$s · }Meta 送中"
+    if [ -z "$g" ] || [ -z "$m" ]; then s+=" · 另一项获取失败"; fi
+    err "$s"
+  elif [ -z "$g" ] || [ -z "$m" ]; then
+    warn "部分检测失败"
+  else
+    ok "均未送中"
+  fi
 }
 
 # ── 主菜单 ──
@@ -946,7 +1440,9 @@ menu_main() {
     item 6 "分享链接"
     item 7 "服务管理"
     item 8 "更新内核"
-    item 9 "卸载脚本" "$R"
+    item 9 "送中检测"
+    item 10 "防护与中转"
+    item 11 "卸载脚本" "$R"
     sel c 退出脚本
     case $c in
       1) menu_basic ;;
@@ -957,7 +1453,9 @@ menu_main() {
       6) show_link; pause ;;
       7) menu_svc ;;
       8) menu_update; pause ;;
-      9) menu_uninstall ;;
+      9) menu_check; pause ;;
+      10) menu_guard ;;
+      11) menu_uninstall ;;
       0) exit 0 ;;
       *) err "无效" ;;
     esac
