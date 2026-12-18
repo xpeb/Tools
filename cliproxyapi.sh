@@ -1,7 +1,5 @@
 #!/usr/bin/env sh
 # shellcheck shell=bash
-# CLIProxyAPI 现代交互式运维面板 (Debian / Ubuntu systemd · Alpine OpenRC)
-# 安全策略: 强制绑定 127.0.0.1:8317，禁止公网直连，支持域名反代与客户端 API Key 鉴权
 
 if [ -z "${BASH_VERSION:-}" ]; then
   if [ ! -t 0 ] && [ ! -f "$0" ]; then
@@ -18,7 +16,6 @@ if [ -z "${BASH_VERSION:-}" ]; then
   exit 1
 fi
 
-# 补齐 su 切换 root 后可能缺失的 sbin 路径
 for _p in /usr/local/sbin /usr/sbin /sbin /usr/local/bin /usr/bin /bin; do
   case ":${PATH:-}:" in
     *":${_p}:"*) ;;
@@ -56,7 +53,6 @@ OS_SHORT=""
 SERVICE_PATH=""
 IS_MUSL=0
 
-# ───────── 界面样式与交互引擎 ─────────
 B=$'\e[1m' D=$'\e[2m' G=$'\e[32m' R=$'\e[31m' Y=$'\e[33m' C=$'\e[36m' N=$'\e[0m'
 RL_B=$'\001\e[1m\002' RL_D=$'\001\e[2m\002' RL_N=$'\001\e[0m\002'
 _UTF8_CHAR="中"
@@ -70,7 +66,7 @@ err() { printf "  ${R}✗${N} %s\n" "$*" >&2; }
 clr() { clear 2>/dev/null || printf '\033[H\033[2J'; }
 sleep_frac() { sleep "$1" 2>/dev/null || sleep 1; }
 
-show_toast() { # $1=函数名 $2=消息
+show_toast() {
   [[ -n ${2:-} ]] || return 0
   echo
   "$1" "$2"
@@ -83,7 +79,7 @@ _repeat_ch() {
   printf '%s' "${out// /$1}"
 }
 
-_str_width() { # $1=文本 -> 设置 _W
+_str_width() {
   local s=$1 ascii
   ascii=${s//[^ -~]/}
   if ((${#_UTF8_CHAR} == 1)); then
@@ -103,7 +99,7 @@ ui_refresh() {
   RULE="${D}$(_repeat_ch '─' $((UI_W - 2)))${N}"
 }
 
-pad_print() { # $1=文本 $2=目标宽度 [$3=前缀色 [$4=后缀色]]
+pad_print() {
   local s=$1 target=$2 pre=${3:-} suf=${4:-} pad
   _str_width "$s"
   pad=$((target - _W))
@@ -111,17 +107,17 @@ pad_print() { # $1=文本 $2=目标宽度 [$3=前缀色 [$4=后缀色]]
   printf "%s%s%s%*s" "$pre" "$s" "$suf" "$pad" ""
 }
 
-ui_kv() { # $1=标签 $2=值 [$3=值颜色]
+ui_kv() {
   printf "  "
   pad_print "$1" 12 "$D" "$N"
   printf "%s%s${N}\n" "${3:-}" "$2"
 }
 
-ui_step() { # $1=当前步骤 $2=总步骤 $3=标题
+ui_step() {
   printf "\n  ${C}[%s/%s]${N} ${B}%s${N}\n" "$1" "$2" "$3"
 }
 
-read_key() { # 读取单键并过滤方向键序列 -> REPLY (ESC|ENTER|char)；EOF 返回 1
+read_key() {
   local k seq ch
   IFS= read -rsn1 k || return 1
   if [[ $k == $'\e' ]]; then
@@ -162,7 +158,7 @@ pause() {
   echo
 }
 
-ask() { # $1=提示 [$2=默认值] -> REPLY；EOF 返回 1
+ask() {
   local p
   if [[ -n ${2:-} ]]; then
     p="  ${RL_B}$1${RL_N} ${RL_D}[$2]${RL_N}: "
@@ -174,9 +170,9 @@ ask() { # $1=提示 [$2=默认值] -> REPLY；EOF 返回 1
   fi
 }
 
-ask_c() { ask "$@" && [[ $REPLY != 0 ]] || return 2; } # 0 / EOF 取消返回 2
+ask_c() { ask "$@" && [[ $REPLY != 0 ]] || return 2; }
 
-confirm() { # $1=提示；默认 N，支持单键 y/n/Enter/Esc
+confirm() {
   printf "  ${Y}?${N} %s ${D}[y/N]${N}: " "$1"
   local rc=0
   read_key || rc=$?
@@ -184,7 +180,7 @@ confirm() { # $1=提示；默认 N，支持单键 y/n/Enter/Esc
   ((rc == 0)) && [[ $REPLY =~ ^[Yy]$ ]]
 }
 
-confirm_y() { # $1=提示；默认 Y，支持单键 y/Enter/n/Esc
+confirm_y() {
   printf "  ${Y}?${N} %s ${D}[Y/n]${N}: " "$1"
   local rc=0
   read_key || rc=$?
@@ -192,7 +188,6 @@ confirm_y() { # $1=提示；默认 Y，支持单键 y/Enter/n/Esc
   ((rc == 0)) && [[ $REPLY != [Nn] && $REPLY != "ESC" ]]
 }
 
-# ───────── 运行时环境、并发锁与信号清理 ─────────
 normalize_gh_proxy() {
   local p="${1:-${GH_PROXY:-}}"
   p="${p#"${p%%[![:space:]]*}"}"
@@ -340,8 +335,7 @@ ensure_work_dirs() {
   mkdir -p "$WORK_DIR" "$AUTH_DIR" && chmod 700 "$WORK_DIR" "$AUTH_DIR"
 }
 
-# ───────── 工具与 YAML 安全引擎 ─────────
-gen_random_secret() { # [$1=字节数，默认16 -> 32 hex]
+gen_random_secret() {
   local bytes="${1:-16}" val=""
   if command -v openssl >/dev/null 2>&1; then
     val=$(openssl rand -hex "$bytes" 2>/dev/null || true)
@@ -375,7 +369,7 @@ yaml_escape_dq() {
   printf '%s' "$s"
 }
 
-parse_yaml_val() { # $1=key [$2=父级section] [$3=文件路径]
+parse_yaml_val() {
   local key="$1" sec="${2:-}" file="${3:-$CONFIG_PATH}"
   [[ -f $file ]] || return 0
   awk -v k="$key" -v sec="$sec" '
@@ -457,7 +451,7 @@ parse_yaml_val() { # $1=key [$2=父级section] [$3=文件路径]
   ' "$file" 2>/dev/null
 }
 
-parse_yaml_list() { # $1=key [$2=父级section] [$3=文件路径]
+parse_yaml_list() {
   local key="$1" sec="${2:-}" file="${3:-$CONFIG_PATH}"
   [[ -f $file ]] || return 0
   awk -v k="$key" -v sec="$sec" '
@@ -568,7 +562,6 @@ sanitize_domain() {
     echo ""
     return 0
   }
-  # 拒绝纯 IPv4 及无点号的单标签域名，避免反代证书申请失败
   [[ $d == *.* ]] || return 1
   [[ $d =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && return 1
   [[ ${d##*.} =~ ^[0-9]+$ ]] && return 1
@@ -683,7 +676,7 @@ enforce_local_binding() {
   fi
 }
 
-write_config() { # $1=mgmt_secret [$2=allow_remote(true|false)] [$3=api_keys_multiline]
+write_config() {
   local mgmt_k allow_remote="${2:-true}" raw_keys="${3:-}"
   mgmt_k=$(yaml_escape_dq "$1")
   [[ -n $raw_keys ]] || raw_keys=$(gen_api_key)
@@ -721,7 +714,7 @@ YAML
   )
 }
 
-update_yaml_scalar() { # $1=section $2=key $3=raw_value(带或不带引号由$4=quote控制) [$4=1加双引号|0原样]
+update_yaml_scalar() {
   local sec="$1" key="$2" val="$3" quote="${4:-1}" tmp out_val
   [[ -f $CONFIG_PATH ]] || return 1
   if ((quote == 1)); then
@@ -781,7 +774,7 @@ update_yaml_scalar() { # $1=section $2=key $3=raw_value(带或不带引号由$4=
   fi
 }
 
-replace_yaml_api_keys() { # $1=换行分隔的 api-keys 列表
+replace_yaml_api_keys() {
   local raw_keys="$1" tmp keys_file
   [[ -f $CONFIG_PATH ]] || return 1
   tmp=$(umask 077 && mktemp "${CONFIG_PATH}.tmp.XXXXXX") || return 1
@@ -843,7 +836,6 @@ replace_yaml_api_keys() { # $1=换行分隔的 api-keys 列表
           next
         }
       }
-      # 同时清理旧版顶级 api-keys 列表
       if (line ~ /^api-keys:[[:space:]]*(\[\][[:space:]]*)?(#.*)?$/) {
         in_old_list = 1; next
       }
@@ -883,8 +875,7 @@ replace_binary() {
   install -m 755 "$1" "${BIN_PATH}.new" && mv -f "${BIN_PATH}.new" "$BIN_PATH"
 }
 
-# ───────── 服务托管与健康检查 ─────────
-svc_ctl() { # is-active | is-enabled | enable | disable | start | stop | restart
+svc_ctl() {
   if [[ $OS_TYPE == alpine ]]; then
     case "$1" in
       is-active) rc-service cliproxy status >/dev/null 2>&1 ;;
@@ -1011,7 +1002,6 @@ UNIT
   fi
 }
 
-# ───────── 版本、下载、校验与二进制兼容性预检 ─────────
 extract_ver_str() {
   local s="${1:-}"
   if [[ $s =~ v?([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?) ]]; then
@@ -1039,7 +1029,6 @@ parse_binary_version() {
   local target="${1:-$BIN_PATH}" out=""
   [[ -x $target ]] || return 0
   out=$(_run_with_timeout 2 "$target" --version || true)
-  # 若二进制不支持 --version（输出含 flag provided），则不把噪声当版本
   [[ $out == *"flag provided but not defined"* ]] && return 0
   extract_ver_str "$out" || true
 }
@@ -1100,7 +1089,6 @@ verify_binary_compat() {
     return 1
   }
   out=$(_run_with_timeout 3 "$bin" --help) || rc=$?
-  # Go flag --help 默认退出码为 2；124/137/143=超时, 126/127=无法执行/缺动态链接器, >=128=信号崩溃
   if ((rc == 124 || rc == 126 || rc == 127 || rc >= 128)); then
     err "二进制兼容性预检失败 (exit=${rc})："
     [[ -n $out ]] && printf '  %s\n' "$out" | head -n 5 >&2
@@ -1141,7 +1129,6 @@ fetch_release_info() {
   CANDIDATE_URLS=()
   declare -gA CANDIDATE_SHA=()
 
-  # 1) 优先直连 GitHub API（短超时）；若设置了 GH_PROXY 且直连失败再尝试代理 API
   api_json=$(curl -fsSL --connect-timeout 6 --max-time 10 "$api_direct" 2>/dev/null || true)
   if [[ -z $api_json && -n $GH_PROXY ]]; then
     api_json=$(curl -fsSL --connect-timeout 6 --max-time 10 "$api_proxy" 2>/dev/null || true)
@@ -1180,7 +1167,6 @@ fetch_release_info() {
     fi
   fi
 
-  # 2) API 受限或无响应时，降级通过 Redirect / HTML 解析 tag_name
   if [[ -z $LATEST_TAG ]]; then
     local probe_u
     for probe_u in "$rel_proxy" "$rel_page"; do
@@ -1215,7 +1201,6 @@ fetch_release_info() {
     fi
   done
 
-  # 3) 若 API 未返回资产 SHA256，尝试抓取 release 中的 checksums.txt
   if ((${#CANDIDATE_SHA[@]} == 0)); then
     local csum_txt="" cname csum
     for csum_u in "${base_dl}/checksums.txt" "https://github.com/${OFFICIAL_REPO}/releases/download/${LATEST_TAG}/checksums.txt"; do
@@ -1265,7 +1250,6 @@ install_release_binary() {
     fi
 
     if tar -zxf "${dl_dir}/pkg.tar.gz" -C "$ext_dir" 2>/dev/null; then
-      # 先精确匹配主程序名，再模糊匹配并校验 ELF 魔数
       while IFS= read -r cand; do
         [[ -n $cand ]] || continue
         if [[ $(LC_ALL=C head -c 4 "$cand" 2>/dev/null || true) == $'\x7fELF' ]]; then
@@ -1315,8 +1299,7 @@ install_release_binary() {
   ok "主程序安装完成 ($(fmt_ver "$(get_local_version)"))"
 }
 
-# ───────── 备份与轮转 ─────────
-sort_backups_desc() { # 读取标准输入的路径列表，按内嵌 YYYYMMDD_HHMMSS 时间戳降序排列
+sort_backups_desc() {
   awk '
     {
       path = $0
@@ -1366,7 +1349,6 @@ create_backup() {
   fi
 }
 
-# ───────── 业务功能模块 ─────────
 deploy() {
   ensure_deps || {
     pause
@@ -1472,7 +1454,6 @@ deploy() {
     confirm_y "是否更新主程序至官方最新版？" || update_bin="n"
   fi
   if [[ $update_bin == "y" ]]; then
-    # 先完成下载、SHA256 与兼容性预检，再停用线上服务
     if ! fetch_release_info || ! install_release_binary; then
       pause
       return 1
@@ -2252,7 +2233,6 @@ uninstall_cliproxy() {
   exit 0
 }
 
-# ───────── 主界面与程序入口 ─────────
 header() {
   ui_refresh
   clr

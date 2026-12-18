@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# ──────────────────────────────────────────────────────────────
-# sing-box.sh · sing-box 管理脚本 (root)
-#
-# SS/VLESS/Hysteria2/AnyTLS/Snell · TCP/WS/gRPC · REALITY/TLS · systemd/OpenRC
-# 目录 /usr/local/etc/sing-box/
-# ──────────────────────────────────────────────────────────────
 
 # 缺少 bash 时自动安装并重执行
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -21,10 +15,10 @@ SVC=sing-box
 DIR=/usr/local/etc/sing-box
 BIN=$DIR/sing-box
 CFG=$DIR/config.json
-META=$DIR/meta.json          # 分享链接附加信息
+META=$DIR/meta.json
 CERTS=$DIR/certs
 ACME_HOME=$DIR/.acme
-MARK=$DIR/.created           # 脚本创建的用户/组标记
+MARK=$DIR/.created
 RELAY_CONF=$DIR/relay.conf
 RELAY_NFT=$DIR/relay.nft
 RELAY_IPFWD=$DIR/relay.ipfwd
@@ -49,20 +43,18 @@ fi
 cls()  { printf '\033[H\033[2J'; }
 mkhr() { local i; HRS=; for ((i=0; i<$1; i++)); do HRS+=─; done; }
 hr()   { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
-# 结果暂存，下次清屏显示
 say()  { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
 rule() { say "$D$HRS$N"; }
 ok()   { say "$G✓$N $*"; }
 err()  { say "$R✗$N $*"; }
 warn() { say "$Y!$N $*"; }
-dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示（不入结果区）
+dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }
 inf()  { say "$(dim "$@")"; }
-row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
-kv()   { say "$(row "$@")"; }                            # 同上，入结果区
-bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 校验提示（不入结果区）
+row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }
+kv()   { say "$(row "$@")"; }
+bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }
 pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
 on_int() { echo; exit 0; }
-# encodeURIComponent
 urlenc() {
   local LC_ALL=C s=$1 i c o=
   for ((i=0; i<${#s}; i++)); do
@@ -72,20 +64,17 @@ urlenc() {
   printf '%s' "$o"
 }
 
-# 菜单项: item 序号 名称 [颜色]
 item() {
   if [ -n "${3:-}" ]; then printf '%s%s %s%s\n' "$3" "$1" "$2" "$N"
   else printf '%s%s%s %s\n' "$C" "$1" "$N" "$2"; fi
 }
 
-# 输入: ask 变量 提示 [默认]
 ask() {
   local _d=${3:-} _r
   read -r -p "${C}›${N} $2${_d:+ ${D}[$_d]${N}}: " _r || { echo; exit 0; }
   printf -v "$1" '%s' "${_r:-$_d}"
 }
 
-# 确认: yn 提示 [y|n]
 yn() {
   local d=${2:-y} r h
   [ "$d" = y ] && h='Y/n' || h='y/N'
@@ -93,7 +82,6 @@ yn() {
   r=${r:-$d}; [[ $r == [Yy]* ]]
 }
 
-# 选择: choose 变量 标题 选项... (0 返回)
 choose() {
   local __v=$1 __t=$2 __i=1 __c __o; shift 2
   dim "$__t"
@@ -102,18 +90,15 @@ choose() {
   while :; do
     ask __c "选择" 0
     if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
-    __c=$((10#$__c))                       # 避免八进制
+    __c=$((10#$__c))
     if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-# 页脚输入: sel 变量 [末项]
 sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
 
-# 页头: screen [标题]
-# 显示上次结果 (BUF)
 screen() {
   local w=8 cnt notice=$BUF
   BUF=
@@ -156,7 +141,6 @@ detect() {
   esac
 }
 
-# 安装依赖: pkg 包名...
 pkg() {
   if [ "$PM" = apt ]; then apt-get update -qq && apt-get install -y -qq "$@"
   else apk add --no-cache "$@"; fi >/dev/null 2>&1
@@ -165,7 +149,7 @@ pkg() {
 deps() {
   local c need=0 pk=(curl jq tar openssl ca-certificates iproute2)
   for c in curl jq tar openssl; do command -v "$c" >/dev/null 2>&1 || need=1; done
-  ip -V 2>&1 | grep -q iproute2 || need=1      # busybox ip 不支持 route get
+  ip -V 2>&1 | grep -q iproute2 || need=1
   if [ "$INIT" = openrc ]; then
     pk+=(libcap-utils)
     command -v setcap >/dev/null 2>&1 || need=1
@@ -177,7 +161,6 @@ deps() {
 
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
-# 探测公网 IP: pub_ip 4|6 正则 URL...
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
   for u; do
@@ -186,7 +169,6 @@ pub_ip() {
   done
   return 1
 }
-# 公网 IP → IP4 / IP6
 get_ip() {
   [ -n "$IPDONE" ] && return 0
   IP4=$(pub_ip 4 '^[0-9]+(\.[0-9]+){3}$' https://api.ipify.org https://ifconfig.me https://icanhazip.com)
@@ -197,10 +179,9 @@ get_ip() {
 refresh_ver() { XVER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $3}'); }
 
 # ── 用户/权限 ──
-# 创建系统用户并记录标记
 ensure_user() {
   local made_user=0 made_group=0 parent=${DIR%/*}
-  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下需显式 755
+  [ -d "$parent" ] || install -d -m 755 "$parent"
   mkdir -p "$DIR"
   id "$USR" >/dev/null 2>&1 && return 0
   if [ "$PM" = apt ]; then
@@ -216,7 +197,6 @@ ensure_user() {
   return 0
 }
 
-# 配置归 root:$USR (组只读)；meta/acme 仅 root
 fix_perms() {
   local f
   id "$USR" >/dev/null 2>&1 || return 0
@@ -306,7 +286,7 @@ EOF
   fi
 }
 
-svc() {   # svc start|stop|restart (静默)
+svc() {
   if [ "$INIT" = systemd ]; then systemctl "$1" $SVC; else rc-service $SVC "$1"; fi >/dev/null 2>&1
 }
 
@@ -315,8 +295,6 @@ is_up() {
   else rc-service $SVC status 2>/dev/null | grep -q started; fi
 }
 
-# 实时日志 (Ctrl-C 返回)
-# systemd: journalctl -f · OpenRC: 前台运行，结束后恢复服务
 logs_live() {
   dim "日志中，Ctrl-C 返回"
   trap ':' INT
@@ -329,7 +307,6 @@ logs_live() {
   trap on_int INT
 }
 
-# 按配置启停: reload [start|restart]
 reload() {
   local n
   n=$(n_inb)
@@ -353,7 +330,6 @@ latest_tag() {
   echo "$t"
 }
 
-# 安装内核: core_install [标签] (优先 -musl，逐个试运行，SHA256 校验)
 core_install() {
   local tag=${1:-} tmp f="" sfx rel want name cands=("")
   [ -n "$tag" ] || tag=$(latest_tag) || { err "获取版本失败"; return 1; }
@@ -415,9 +391,8 @@ EOF
   fix_perms
 }
 
-n_inb() { jq '.inbounds|length' "$CFG" 2>/dev/null; }   # 入站数量
+n_inb() { jq '.inbounds|length' "$CFG" 2>/dev/null; }
 
-# 提交配置: 校验通过才替换
 cfg_commit() {
   local t=$DIR/new.json out
   printf '%s\n' "$1" | jq . >"$t" 2>/dev/null || { err "JSON 无效"; rm -f "$t"; return 1; }
@@ -435,16 +410,15 @@ meta_edit() {
 }
 meta_set()  { meta_edit --arg t "$1" --argjson m "$2" '.[$t]=$m'; }
 meta_del()  { meta_edit --arg t "$1" 'del(.[$t])'; }
-meta_move() {   # meta_move 旧标签 新标签
+meta_move() {
   [ "$1" != "$2" ] || return 0
   jq -e --arg t "$1" 'has($t)' "$META" >/dev/null 2>&1 || return 0
   jq --arg o "$1" --arg n "$2" 'if has($o) then .[$n]=.[$o] | del(.[$o]) else . end' "$META" >"$META.tmp" \
     && mv -f "$META.tmp" "$META"
 }
-host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }   # 域名元数据
+host_meta() { jq -nc --arg h "$CERT_DOMAIN" '{host:$h}'; }
 
 # ── 端口 ──
-# 系统端口占用: port_used 端口 tcp|udp
 port_used() {
   local h; h=$(printf ':%04X' "$1")
   if [ "$2" = tcp ]; then
@@ -454,7 +428,6 @@ port_used() {
   fi
 }
 
-# 端口占用检查 (配置+系统)，返回 0=占用；$3 非空则静默
 port_busy() {
   local p=$1 k=$2 q=${3:-} e
   while read -r e; do
@@ -472,7 +445,6 @@ port_busy() {
   return 1
 }
 
-# 询问端口: ask_port 变量 kind 默认端口 (占用则随机；0 返回)
 ask_port() {
   local p d=$3 kl
   case $2 in tcp) kl=TCP ;; udp) kl=UDP ;; *) kl="TCP+UDP" ;; esac
@@ -489,7 +461,7 @@ ask_port() {
   done
 }
 
-ask_new_port() {   # ask_new_port 变量 kind 旧端口
+ask_new_port() {
   local p=$3 d=$3 k=$2 lbl
   case $k in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
@@ -515,7 +487,6 @@ gen_reality() {
 
 # ── 证书 ──
 valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
-# 询问域名: ask_domain 变量 (空/无效返回)
 ask_domain() {
   local __d
   ask __d "域名${D}(空返回)${N}" ""
@@ -524,7 +495,6 @@ ask_domain() {
   printf -v "$1" '%s' "$__d"
 }
 
-# 自签证书仅域名作 SNI，连接用服务器 IP
 cert_self() {
   local d=$1
   valid_name "$d" || { err "域名无效"; return 1; }
@@ -589,7 +559,6 @@ cert_acme() {
   ok "证书已签发，已启用自动续期"
 }
 
-# 选择/新建证书 → CERT_DOMAIN (new 仅新建)
 pick_cert() {
   local f c d e list=() opts=()
   CERT_DOMAIN=
@@ -614,10 +583,8 @@ pick_cert() {
   return 0
 }
 
-# 证书 SHA-256 指纹: VLESS pcs 参数
 cert_pin() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//; s/://g' | tr 'A-F' 'a-f'; }
 
-# 证书到期日 / 是否自签
 cert_end() {
   openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' |
     awk '{printf "%s-%02d-%02d", $4, (index("JanFebMarAprMayJunJulAugSepOctNovDec",$1)+2)/3, $2}'
@@ -629,7 +596,6 @@ is_self() {
   [ -n "$i" ] && [ "$i" = "$s" ]
 }
 
-# 入站 TLS 配置: tls_json alpn 最低版本 (自动重载)
 tls_json() {
   jq -nc --arg d "$CERT_DOMAIN" --arg c "$CERTS/$CERT_DOMAIN.crt" --arg k "$CERTS/$CERT_DOMAIN.key" \
     --argjson a "$1" --arg v "$2" \
@@ -638,20 +604,16 @@ tls_json() {
 }
 
 # ── 网络: 监听/出口 ──
-# 监听: 双栈 "::" · 仅 IPv4 "0.0.0.0" · 仅 IPv6 绑定本机地址
 L6=
 local_ip6() { ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
-# 取本机 IPv6 → L6
 prep_listen() {
   [ "$1" = v6 ] || return 0
   L6=$(local_ip6)
   [ -n "$L6" ] || { err "无法获取本机 IPv6"; return 1; }
 }
-# 从入站推断监听模式
 LMODE_DEF='def lmode: (.listen // "::") as $l | if $l == "::" then "dual" elif $l == "0.0.0.0" then "v4" else "v6" end; '
 listen_jq() { case $1 in v4) echo '.listen="0.0.0.0"' ;; v6) echo ".listen=\"$L6\"" ;; *) echo '.listen="::"' ;; esac; }
 
-# 当前监听模式: 取首个入站，无则默认
 cur_listen() {
   local m
   m=$(jq -r "$LMODE_DEF"'.inbounds[0] | if . == null then empty else lmode end' "$CFG" 2>/dev/null)
@@ -673,8 +635,6 @@ set_listen() {
   reload
 }
 
-# 出口: domain_resolver.strategy
-# prefer_ipv4 / prefer_ipv6 / ipv4_only / ipv6_only
 cur_egress() {
   jq -r '[.outbounds[]|select(.tag=="direct")][0].domain_resolver.strategy // "prefer_ipv4"
     | if . == "prefer_ipv4" then "v4first" elif . == "prefer_ipv6" then "v6first"
@@ -893,15 +853,14 @@ menu_net() {
 }
 
 # ── 新增入站 ──
-# 提交入站: commit_inbound 标签 JSON 元数据
 commit_inbound() {
   local new mode
   mode=$(cur_listen); prep_listen "$mode" || return 1
   new=$(jq --argjson i "$2" ".inbounds += [\$i | $(listen_jq "$mode")]" "$CFG") || { err "配置生成失败"; return 1; }
-  cfg_commit "$new" || return 0     # 失败信息已在结果区
+  cfg_commit "$new" || return 0
   meta_set "$1" "$3"
   reload
-  show_link "$1" new      # 失败也显示链接
+  show_link "$1" new
 }
 
 add_ss() {
@@ -920,13 +879,12 @@ add_ss() {
   commit_inbound "$tag" "$ib" '{}'
 }
 
-# 顺序: 协议 → 传输 → 安全 → 端口/证书
 add_vless() {
   local t net sec port id flow="" d path="" gsvc="" ib m tag sid=""
   choose t "传输方式" "TCP" "WebSocket" "gRPC" || return
   case $t in 1) net=tcp ;; 2) net=ws ;; 3) net=grpc ;; esac
   if [ "$net" = ws ]; then
-    sec=tls                                   # WS 不支持 REALITY
+    sec=tls
   else
     choose t "安全类型" "REALITY" "TLS" || return
     case $t in 1) sec=reality ;; 2) sec=tls ;; esac
@@ -962,7 +920,6 @@ add_vless() {
       [[ $gsvc =~ ^[A-Za-z0-9_-]+$ ]] || { err "服务名含非法字符"; return; }
       ;;
   esac
-  # Vision 仅用于 TCP
   [ "$net" = tcp ] && flow=xtls-rprx-vision
 
   id=$(cat /proc/sys/kernel/random/uuid)
@@ -983,13 +940,12 @@ add_vless() {
               reality:{enabled:true,handshake:{server:$s,server_port:443},private_key:$k,short_id:[$i]}}' <<<"$ib")
       m=$(jq -nc --arg p "$RPUB" '{pbk:$p}') ;;
     tls)
-      ib=$(jq -c --argjson t "$(tls_json '[]' "$([ "$net" = tcp ] && echo 1.3 || echo 1.2)")" '.tls=$t' <<<"$ib")   # Vision 需 TLS 1.3
+      ib=$(jq -c --argjson t "$(tls_json '[]' "$([ "$net" = tcp ] && echo 1.3 || echo 1.2)")" '.tls=$t' <<<"$ib")
       m=$(host_meta) ;;
   esac
   commit_inbound "$tag" "$ib" "$m"
 }
 
-# TLS+密码入站: add_tls_pw 类型 标签前缀 端口类型 alpn 最低版本
 add_tls_pw() {
   local port pw tag ib
   pick_cert || return
@@ -1028,7 +984,6 @@ add_hy2() {
 }
 add_anytls() { add_tls_pw anytls anytls tcp '[]' 1.2; }
 
-# Snell 需 sing-box 1.14+
 add_snell() {
   local t o v port psk tag ib obfs=""
   choose t "协议版本" "版本 5" "版本 6" || return
@@ -1053,12 +1008,7 @@ menu_add() {
 }
 
 # ── 分享链接 ──
-# 分享链接按官方规范: VLESS(pcs) / SS / Hy2 / AnyTLS / Snell
-# VLESS 值 encodeURIComponent；自签用 pcs
-# SS 2022 不做 base64
-# Hy2/AnyTLS 自签加 insecure=1，Hy2 另加 pinSHA256
-# Snell 输出 Surge 节点配置
-link_of() {   # link_of 标签 主机 [备注后缀]
+link_of() {
   local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw snell_obfs
   {
     read -r proto; read -r port; read -r cred; read -r flow; read -r net; read -r path; read -r gsvc
@@ -1095,9 +1045,8 @@ link_of() {   # link_of 标签 主机 [备注后缀]
       echo "vless://$cred@$uh:$port?$q#$name" ;;
     shadowsocks)
       echo "ss://$(urlenc "$ssm"):$(urlenc "$ssp")@$uh:$port#$name" ;;
-    hysteria2|anytls)   # scheme 同类型名
+    hysteria2|anytls)
       q="sni=$(urlenc "$sni")"
-      # 自签: insecure=1，Hysteria2 另加 pinSHA256
       if is_self "$CERTS/$sni.crt"; then
         q+="&insecure=1"
         if [ "$proto" = hysteria2 ]; then pin=$(cert_pin "$CERTS/$sni.crt"); [ -n "$pin" ] && q+="&pinSHA256=$pin"; fi
@@ -1115,7 +1064,6 @@ link_of() {   # link_of 标签 主机 [备注后缀]
   esac
 }
 
-# 显示链接: show_link 标签 [new]
 show_link() {
   local tag=$1 mode ty desc port mh h hs=() sfx
   IFS=$'\t' read -r mode ty desc port mh < <(jq -rs --arg t "$tag" "$LMODE_DEF"'(.[1][$t].host // "") as $h | .[0].inbounds[]|select(.tag==$t)|
@@ -1136,8 +1084,8 @@ show_link() {
   kv 端口 "$port"
   rule
   if [ -n "$mh" ] && ! is_self "$CERTS/$mh.crt"; then
-    hs=("$mh")                                  # 正式证书: 用域名
-  else                                          # 自签/无证书: 用服务器 IP
+    hs=("$mh")
+  else
     get_ip
     # shellcheck disable=SC2206  # 借分词去掉空值
     case $mode in v4) hs=($IP4) ;; v6) hs=($IP6) ;; *) hs=($IP4 $IP6) ;; esac
@@ -1171,7 +1119,7 @@ list_inbounds() {
   item 0 "返回"
 }
 
-pick_tag() {   # → PICKED
+pick_tag() {
   local c
   PICKED=
   list_inbounds || return 1
@@ -1252,7 +1200,6 @@ menu_svc() {
   done
 }
 
-# 更新内核 (已是最新则跳过)
 menu_update() {
   local tag
   screen "更新内核"
@@ -1269,7 +1216,6 @@ menu_update() {
 
 acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 
-# 彻底卸载并逐项检查
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p rest
   screen "卸载脚本"
@@ -1285,13 +1231,11 @@ menu_uninstall() {
   if [ $rmnft = 1 ]; then
     nft_pkg_remove || warn "卸载 nftables 失败"
   fi
-  # ACME 清理
   [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --uninstall >/dev/null 2>&1
   if acme_cron; then
     rest=$(crontab -l 2>/dev/null | grep -vF "$ACME_HOME")
     if [ -n "$rest" ]; then printf '%s\n' "$rest" | crontab -; else crontab -r >/dev/null 2>&1; fi
   fi
-  # 服务与运行文件
   if [ "$INIT" = systemd ]; then
     systemctl disable $SVC >/dev/null 2>&1
   else
@@ -1302,9 +1246,7 @@ menu_uninstall() {
     systemctl daemon-reload
     systemctl reset-failed $SVC $NFT_SVC >/dev/null 2>&1
   fi
-  # 数据目录
   rm -rf "$DIR"
-  # 用户/组 (仅脚本创建的)
   if [ $rmuser = 1 ]; then
     pkill -u "$USR" >/dev/null 2>&1
     pkill -9 -u "$USR" >/dev/null 2>&1
@@ -1313,7 +1255,6 @@ menu_uninstall() {
   if [ $rmgroup = 1 ]; then
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
-  # 检查
   for p in "$DIR" "$ACME_HOME" /etc/systemd/system/$SVC.service /etc/init.d/$SVC \
     /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC \
     /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE" /etc/sysctl.d/99-$SVC-relay.conf; do
@@ -1367,7 +1308,7 @@ nft_state() {
   else echo "已安装 · 无规则"; fi
 }
 
-fetch_file() {   # fetch_file 文件 URL...
+fetch_file() {
   local f=$1 t=$1.tmp u
   shift
   for u; do
@@ -1682,8 +1623,7 @@ curl_err_text() {
   esac
 }
 
-# 抓取出口判定码 → CN_CODE / CN_REASON
-cn_fetch() {   # cn_fetch -4|-6 google|meta
+cn_fetch() {
   local fam=$1 kind=$2 url resp rc http re ua
   if [ "$kind" = google ]; then
     ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
@@ -1707,7 +1647,7 @@ cn_fetch() {   # cn_fetch -4|-6 google|meta
   return 1
 }
 
-cn_row() {   # 名称 判定码 失败原因
+cn_row() {
   if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
   elif [ "$2" = CN ]; then err "$1: 送中 · CN"
   else ok "$1: 正常 · $2"; fi
@@ -1739,7 +1679,6 @@ menu_check() {
 }
 
 # ── 主菜单 ──
-# 子操作结果需确认后返回
 pause() {
   [ -n "$BUF" ] || return 0
   local _

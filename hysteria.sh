@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# ──────────────────────────────────────────────────────────────
-# hysteria.sh · Hysteria 2 服务端管理脚本 (root)
-#
-# Debian / Ubuntu (systemd) · Alpine (OpenRC)
-# 目录 /usr/local/etc/hysteria/
-# ──────────────────────────────────────────────────────────────
 
 if [ -z "${BASH_VERSION:-}" ]; then
   command -v apk >/dev/null 2>&1 && apk add --no-cache bash >/dev/null 2>&1
@@ -312,7 +306,6 @@ refresh_ver() {
   VER=$("$BIN" version 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | sed 's/^v//')
 }
 
-# 公网 IP
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
   for u; do
@@ -470,7 +463,6 @@ cfg_init() {
   rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   [ -f "$META" ] || echo '{}' >"$META"
   if has_inbound; then
-    # 清理旧版本遗留 meta 字段
     jq 'with_entries(select(.key | IN(
       "listen_mode","listen_port","password","bandwidth_up","bandwidth_down",
       "obfs_type","obfs_password","masquerade_type","masquerade_value",
@@ -1004,7 +996,6 @@ menu_uninstall() {
   exit 0
 }
 
-# 防护端口: Hysteria 2 仅 UDP
 guard_ports_tcp() { :; }
 guard_ports_udp() { meta_get listen_port; }
 
@@ -1050,7 +1041,7 @@ nft_state() {
   else echo "已安装 · 无规则"; fi
 }
 
-fetch_file() {   # fetch_file 文件 URL...
+fetch_file() {
   local f=$1 t=$1.tmp u
   shift
   for u; do
@@ -1073,7 +1064,7 @@ guard_fetch_cn() {
   fi
 }
 
-guard_cn_elements() {   # nft 集合元素
+guard_cn_elements() {
   awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+[ \t\r]*$/ {
     if (n++) printf ",\n"
     printf "      %s", $1
@@ -1092,7 +1083,7 @@ guard_ports_summary() {
   printf '%s' "${s:-无}"
 }
 
-guard_refresh() {   # 端口变化后同步规则 (静默)
+guard_refresh() {
   [ -f "$GUARD_MARK" ] || return 0
   nft_present || return 0
   nft_apply >/dev/null 2>&1 || true
@@ -1131,7 +1122,7 @@ valid_ipv4() {
   for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
 }
 
-port_in_use() {   # port_in_use 端口 tcp|udp
+port_in_use() {
   local h; h=$(printf ':%04X' "$1")
   if [ "$2" = udp ]; then
     cat /proc/net/udp /proc/net/udp6 2>/dev/null | awk -v h="$h" 'substr($2,length($2)-4)==h {f=1} END{exit !f}'
@@ -1140,7 +1131,7 @@ port_in_use() {   # port_in_use 端口 tcp|udp
   fi
 }
 
-relay_ask_port() {   # relay_ask_port 变量 类型 默认
+relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
@@ -1441,8 +1432,7 @@ curl_err_text() {
   esac
 }
 
-# 抓取出口判定码 → CN_CODE / CN_REASON
-cn_fetch() {   # cn_fetch -4|-6 google|meta
+cn_fetch() {
   local fam=$1 kind=$2 url resp rc http re ua
   if [ "$kind" = google ]; then
     ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
@@ -1466,7 +1456,7 @@ cn_fetch() {   # cn_fetch -4|-6 google|meta
   return 1
 }
 
-cn_row() {   # 名称 判定码 失败原因
+cn_row() {
   if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
   elif [ "$2" = CN ]; then err "$1: 送中 · CN"
   else ok "$1: 正常 · $2"; fi

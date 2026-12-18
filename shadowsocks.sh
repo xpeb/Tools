@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# ──────────────────────────────────────────────────────────────
-# shadowsocks.sh · shadowsocks-rust 服务端管理脚本 (root)
-#
-# Debian / Ubuntu (systemd) · Alpine (OpenRC)
-# 目录 /usr/local/etc/shadowsocks/
-# ──────────────────────────────────────────────────────────────
 
 # 缺少 bash 时自动安装并重执行
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -64,7 +58,6 @@ on_int() { echo; exit 0; }
 
 is_q() { [[ "${1:-}" =~ ^[Qq]$ ]]; }
 
-# encodeURIComponent
 urlenc() {
   local LC_ALL=C s=$1 i c o=
   for ((i=0; i<${#s}; i++)); do
@@ -115,7 +108,6 @@ pause() {
   BUF=
 }
 
-# 页头: screen [标题]（显示上次结果 BUF）
 screen() {
   local w=11 cnt notice=$BUF
   BUF=
@@ -164,7 +156,6 @@ detect() {
   esac
 }
 
-# 安装依赖
 pkg() {
   if [ "$PM" = apt ]; then apt-get update -qq && apt-get install -y -qq "$@"
   else apk add --no-cache "$@"; fi >/dev/null 2>&1
@@ -314,7 +305,6 @@ reload() {
 
 refresh_ver() { VER=$("$BIN" --version 2>/dev/null | awk 'NR==1{print $2}'); }
 
-# 公网 IP
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
   for u; do
@@ -377,7 +367,6 @@ set_listen() {
   ok "监听: $(listen_label "$mode")"
 }
 
-# 提交配置；服务重启失败时自动回滚
 cfg_commit() {
   local new=$1 tmp=$DIR/.new.json old oldn=0
   printf '%s\n' "$new" | jq . >"$tmp" 2>/dev/null && [ -s "$tmp" ] \
@@ -400,7 +389,7 @@ cfg_commit() {
 }
 
 # ── 端口 ──
-port_used() {   # port_used 端口 tcp|udp
+port_used() {
   local hp; hp=$(printf ':%04X' "$1")
   if [ -r /proc/net/tcp ]; then
     if [ "$2" = tcp ]; then
@@ -437,7 +426,7 @@ port_busy() {
   return 1
 }
 
-ask_port() {   # ask_port 变量 标签 默认 类型(tcp|udp|both)
+ask_port() {
   local __v=$1 lbl=$2 d=$3 k=$4 p
   while port_busy "$d" "$k" q; do d=$((RANDOM % 50000 + 10000)); done
   while :; do
@@ -452,7 +441,7 @@ ask_port() {   # ask_port 变量 标签 默认 类型(tcp|udp|both)
   done
 }
 
-ask_new_port() {   # ask_new_port 变量 标签 当前 类型
+ask_new_port() {
   local __v=$1 lbl=$2 d=$3 k=$4 p
   while :; do
     ask p "端口${D}(${lbl}，当前 $d，0=返回)${N}" "$d"
@@ -503,7 +492,7 @@ valid_pass() {
   [ "$got" = "$n" ]
 }
 
-ask_pass() {   # ask_pass 变量 加密方式
+ask_pass() {
   local __v=$1 m=$2 def p
   def=$(gen_pass "$m")
   while :; do
@@ -523,7 +512,6 @@ latest_ver() {
   printf '%s\n' "${tag#v}"
 }
 
-# 输出候选 release target，按优先顺序
 target_list() {
   local gnn musl
   case $ARCH in
@@ -545,7 +533,7 @@ target_list() {
   fi
 }
 
-core_install() {   # core_install [版本号]
+core_install() {
   local ver=${1:-} tmp base t url want got f rc=1
   [ -n "$ver" ] || ver=$(latest_ver) || { err "获取版本失败"; return 1; }
   tmp=$(mktemp -d)
@@ -575,21 +563,19 @@ core_install() {   # core_install [版本号]
 }
 
 # ── 分享链接（SIP002） ──
-ss_link() {   # ss_link 标签 主机 端口 加密方式 密码
+ss_link() {
   local tag=$1 host=$2 port=$3 method=$4 password=$5 info uh
   uh=$host
   [[ $host == *:* ]] && uh="[$host]"
   if [[ $method == 2022-blake3-* ]]; then
-    # SIP002 / SIP022: AEAD-2022 不得使用 Base64URL，method 与 password 分别 percent-encode
     info="$(urlenc "$method"):$(urlenc "$password")"
   else
-    # SIP002: 其他加密方式推荐 Base64URL（无填充）
     info=$(printf '%s:%s' "$method" "$password" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
   fi
   printf 'ss://%s@%s:%s#%s' "$info" "$uh" "$port" "$(urlenc "$tag")"
 }
 
-show_link() {   # show_link 标签 [new]
+show_link() {
   local tag=$1 method password port modev h sfx hosts=() ch cur
   local entry
   entry=$(jq -r --arg t "$tag" '.servers[]?|select(.remarks==$t)|[.method,.password,(.server_port|tostring),(.mode//"tcp_and_udp")]|@tsv' "$CFG" 2>/dev/null)
@@ -880,7 +866,6 @@ menu_uninstall() {
   exit 0
 }
 
-# 防护端口: Shadowsocks 入站
 guard_ports_tcp() {
   jq -r '.servers[]? | select((.mode // "tcp_and_udp") != "udp_only") | .server_port' "$CFG" 2>/dev/null
 }
@@ -930,7 +915,7 @@ nft_state() {
   else echo "已安装 · 无规则"; fi
 }
 
-fetch_file() {   # fetch_file 文件 URL...
+fetch_file() {
   local f=$1 t=$1.tmp u
   shift
   for u; do
@@ -953,7 +938,7 @@ guard_fetch_cn() {
   fi
 }
 
-guard_cn_elements() {   # nft 集合元素
+guard_cn_elements() {
   awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+[ \t\r]*$/ {
     if (n++) printf ",\n"
     printf "      %s", $1
@@ -972,7 +957,7 @@ guard_ports_summary() {
   printf '%s' "${s:-无}"
 }
 
-guard_refresh() {   # 端口变化后同步规则 (静默)
+guard_refresh() {
   [ -f "$GUARD_MARK" ] || return 0
   nft_present || return 0
   nft_apply >/dev/null 2>&1 || true
@@ -1011,7 +996,7 @@ valid_ipv4() {
   for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
 }
 
-port_in_use() {   # port_in_use 端口 tcp|udp
+port_in_use() {
   local h; h=$(printf ':%04X' "$1")
   if [ "$2" = udp ]; then
     cat /proc/net/udp /proc/net/udp6 2>/dev/null | awk -v h="$h" 'substr($2,length($2)-4)==h {f=1} END{exit !f}'
@@ -1020,7 +1005,7 @@ port_in_use() {   # port_in_use 端口 tcp|udp
   fi
 }
 
-relay_ask_port() {   # relay_ask_port 变量 类型 默认
+relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
@@ -1321,8 +1306,7 @@ curl_err_text() {
   esac
 }
 
-# 抓取出口判定码 → CN_CODE / CN_REASON
-cn_fetch() {   # cn_fetch -4|-6 google|meta
+cn_fetch() {
   local fam=$1 kind=$2 url resp rc http re ua
   if [ "$kind" = google ]; then
     ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
@@ -1346,7 +1330,7 @@ cn_fetch() {   # cn_fetch -4|-6 google|meta
   return 1
 }
 
-cn_row() {   # 名称 判定码 失败原因
+cn_row() {
   if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
   elif [ "$2" = CN ]; then err "$1: 送中 · CN"
   else ok "$1: 正常 · $2"; fi

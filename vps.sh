@@ -8,16 +8,6 @@ fi
 umask 077
 shopt -s lastpipe
 export DEBIAN_FRONTEND=noninteractive
-#==============================================================================
-# VPS 综合管理工具
-# 系统优化 + SSH 密钥管理 + Fail2Ban + SSH 安全配置
-# 支持：Debian、Ubuntu、Alpine
-#==============================================================================
-
-#------------------------------------------------------------------------------
-# 第 1 层：运行时状态与安全退出协调
-# 全局变量仅保存检测结果或跨函数事务备份；cleanup_runtime 负责未提交事务回滚。
-#------------------------------------------------------------------------------
 
 # ── UI ──
 if [ -t 1 ]; then
@@ -88,7 +78,6 @@ bye() { cls; info "$1"; exit 0; }
 sleep_frac() { sleep "$1" 2>/dev/null || sleep 1; }
 transient_error() { bad "$*"; }
 
-# 补齐 su 切换 root 时可能缺失的 sbin 路径
 for _p in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
   case ":${PATH:-}:" in
     *":${_p}:"*) ;;
@@ -229,10 +218,6 @@ if command -v flock &>/dev/null; then
   fi
 fi
 
-#------------------------------------------------------------------------------
-# 第 2 层：系统能力探测（只读取系统状态，不执行安装或配置变更）
-#------------------------------------------------------------------------------
-# ============ 能力检测 ============
 detect_os() {
   if [ -f /etc/os-release ]; then
     . /etc/os-release
@@ -277,11 +262,6 @@ detect_ssh_log() {
   esac
 }
 
-#------------------------------------------------------------------------------
-# 第 3 层：平台适配器——服务管理
-# 调用方使用统一的 svc_* 接口，不直接依赖 systemd/OpenRC。
-#------------------------------------------------------------------------------
-# ============ 服务管理抽象 ============
 svc_action() {
   local action="$1" service="$2"
   case "$INIT_SYS" in
@@ -308,11 +288,6 @@ svc_disable() {
   esac
 }
 
-#------------------------------------------------------------------------------
-# 第 3 层：平台适配器——包管理
-# 包索引刷新状态只在一次包操作事务内有效，任何安装/卸载后都失效。
-#------------------------------------------------------------------------------
-# ============ 包管理抽象 ============
 run_with_progress() {
   local label="$1"
   shift
@@ -355,7 +330,6 @@ package_index_invalidate() {
 }
 
 refresh_package_index() {
-  # A failed refresh must not leave the previous index state marked as fresh.
   package_index_invalidate
   case "$PKG_MGR" in
     apt) run_with_progress "刷新 Debian 软件索引" apt-get update -qq || return 1 ;;
@@ -396,7 +370,6 @@ pkg_install() {
       if [ "${PKG_INDEX_REFRESHED:-0}" -eq 1 ]; then
         run_with_progress "安装软件包: $*" apk add "$@"
       else
-        # --no-cache 在单个命令内原子拉取并丢弃索引，无需重复执行 apk update
         run_with_progress "安装软件包: $*" apk add --no-cache "$@"
       fi
       local rc=$?
@@ -568,7 +541,6 @@ _tx_restore_dir() {
   return 0
 }
 
-# ============ SSH 配置管理 ============
 backup_ssh_config() {
   [ -z "$SSH_BACKUP_DIR" ] || return 0
   SSH_BACKUP_DIR=$(mktemp -d "$VPS_RUNTIME_DIR/vps-ssh-backup-$(date +%Y%m%d%H%M%S)-XXXXXX") || return 1
@@ -724,8 +696,6 @@ commit_f2b_config() {
   F2B_BACKUP_DIR=""
 }
 
-# 使用 OpenSSH 自身解析最终生效配置，避免手工模拟 Include/Match/First Match 规则。
-# 若存在条件 Match 块导致裸 sshd -T 失败，则回退默认连接上下文 -C；仍失败时显式报错。
 _sshd_dump_config() {
   command -v sshd &>/dev/null || return 1
   local parsed
@@ -788,7 +758,6 @@ set_ssh_socket_port() {
   systemctl daemon-reload >/dev/null 2>&1 || return 1
 }
 
-# 只修改主配置文件，并放在 Include/Match 之前，避免改写发行版或云厂商的 .d 文件。
 set_sshd_config() {
   local param="$1" value="$2" src="$SSHD_MAIN" tmpf
   [ -L "$SSHD_MAIN" ] && {
@@ -803,7 +772,6 @@ set_sshd_config() {
             if (tolower($0) ~ /^[[:space:]]*match[[:space:]]/) in_match=1
             raw=$0
             sub(/^[[:space:]]*/, "", raw)
-            # 仅移除顶层有效配置或默认被注释掉的配置指令（如 #Port 22），保留 Match 块内的局部规则与说明性注释
             if (!in_match) {
                 if (raw !~ /^#/) {
                     n = split(raw, arr, /[[:space:]=]+/)
@@ -833,7 +801,6 @@ set_sshd_config() {
   rm -f "$tmpf"
 }
 
-# 批量设置 sshd 参数：$@ 为 key=value
 set_sshd_multi() {
   local kv
   for kv in "$@"; do
@@ -841,7 +808,6 @@ set_sshd_multi() {
   done
 }
 
-# SSH 配置事务：备份 → 应用 → 重启；任一失败则回滚
 ssh_config_apply() {
   if ! backup_ssh_config; then
     err "无法备份 SSH 配置，操作已取消"
@@ -906,11 +872,6 @@ restart_sshd() {
   fi
 }
 
-#------------------------------------------------------------------------------
-# 第 5 层：业务功能——SSH、密钥与 Fail2Ban
-# 此层编排配置事务和平台适配器，并负责输入校验及用户提示。
-#------------------------------------------------------------------------------
-# ============ 依赖安装 ============
 check_dependencies() {
   local pkgs=() install_confirm=""
   command -v curl &>/dev/null || pkgs+=(curl)
@@ -1047,10 +1008,6 @@ _auth_file_has_key() {
     ' "$auth_file"
 }
 
-# 追加公钥
-# - 保留选项前缀（如 from="1.2.3.4",command="..."）
-# - 丢弃尾部注释（避免污染元数据标签）
-# - 用完整「密钥类型 + Base64 主体」做去重
 append_key_with_meta() {
   local pub_content="$1" source_tag="$2" auth_file="${HOME}/.ssh/authorized_keys"
   local ts line core_key key_type key_base64 key_options auth_entry
@@ -1099,7 +1056,6 @@ append_key_with_meta() {
   return 0
 }
 
-# 统计 authorized_keys 中有效公钥数量
 count_authorized_keys() {
   local auth_file="${HOME}/.ssh/authorized_keys" count=0 line core_key
   [ -s "$auth_file" ] || {
@@ -1114,13 +1070,10 @@ count_authorized_keys() {
   echo "$count"
 }
 
-# 判断 authorized_keys 是否有有效公钥
 has_valid_pubkey() {
   [ "$(count_authorized_keys)" -gt 0 ]
 }
 
-# ============ Fail2Ban ============
-# 读指定段的 key 值（段内最后一次出现者为准）
 _f2b_read_kv() {
   awk -v t="$1" -v k="$2" '
         BEGIN { in_block=0; result="" }
@@ -1141,8 +1094,6 @@ _f2b_read_kv() {
     ' "$JAIL_CONF"
 }
 
-# 参数读取：优先 [sshd] 段 → 读不到再读 [DEFAULT] 段
-# 递增参数（bantime.increment/factor/maxtime）只应在 [DEFAULT] 段生效
 get_f2b_conf() {
   local key=$1 result
   [ -f "$JAIL_CONF" ] || return
@@ -1151,10 +1102,6 @@ get_f2b_conf() {
   printf '%s\n' "$result"
 }
 
-# 参数写入：
-# - bantime.increment / bantime.factor / bantime.maxtime / dbfile / dbpurgeage 属于 [DEFAULT] 段
-# - 其余参数写入 [sshd] 段
-# 写入失败时的统一清理：删临时文件，若本次新建了备份则还原并回收
 _f2b_write_abort() {
   [ -n "${1:-}" ] && rm -f "$1"
   [ "${2:-0}" -eq 1 ] && {
@@ -1183,8 +1130,6 @@ set_f2b_conf() {
   }
   input_file="$JAIL_CONF"
   [ -f "$input_file" ] || input_file=/dev/null
-  # 一次 awk 完成 section/key 的插入或替换，再通过原子写入替换配置；
-  # 不再把用户输入拼接进 sed 表达式，也不会留下半写入的 jail.local。
   awk -v t="$target_section" -v k="$key" -v v="$val" '
         BEGIN { in_target=0; section_seen=0; key_written=0 }
         /^[[:space:]]*\[/ {
@@ -1239,7 +1184,6 @@ set_f2b_conf() {
   return 0
 }
 
-# 轮询等待 Fail2Ban 就绪（首次启动可能稍慢）
 wait_f2b_ready() {
   local i=0
   while [ "$i" -lt 5 ]; do
@@ -1275,7 +1219,6 @@ restart_f2b() {
 
 get_fail2ban_status() {
   # 清命令缓存，否则 bash 会记住已被卸载的旧路径，
-  # 导致 apt remove 后 command -v 仍返回旧路径、状态显示"已安装"。
   hash -r 2>/dev/null
   if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
     local count
@@ -1319,9 +1262,6 @@ f2b_ssh_filter() {
   fi
 }
 
-# systemd 环境默认走 journal，不写死 logpath（避免 WARN）
-# port 动态读取当前 SSH 端口，避免装 F2B 前已改端口时防护失效
-# 递增参数 + 数据库配置写入 [DEFAULT] 段（Fail2Ban 官方要求）
 generate_default_jail_conf() {
   local backend="auto"
   local logpath_line="logpath = ${SSH_LOG}"
@@ -1364,8 +1304,6 @@ ignoreip = 127.0.0.1/8
 EOF2
 }
 
-# 迁移：老配置里 [sshd] 段的递增参数挪到 [DEFAULT] 段
-# 确保 dbfile 和 dbpurgeage 存在（递增功能必需数据库支持）
 migrate_f2b_increment() {
   [ -f "$JAIL_CONF" ] || return 0
   [ -d "/var/lib/fail2ban" ] || {
@@ -1373,7 +1311,6 @@ migrate_f2b_increment() {
     chmod 755 /var/lib/fail2ban 2>/dev/null || true
   }
 
-  # 1. 移除 [sshd] 段内误放的递增参数
   local tmpf
   tmpf=$(mktemp "$VPS_RUNTIME_DIR/f2b-migrate.XXXXXX") || return 1
   if ! awk -v t="$TARGET_JAIL" '
@@ -1391,7 +1328,6 @@ migrate_f2b_increment() {
   fi
   rm -f "$tmpf"
 
-  # 2. 补齐 [DEFAULT] 段的递增与数据库参数
   local item k v
   local defaults=(
     "dbfile=/var/lib/fail2ban/fail2ban.sqlite3"
@@ -1409,7 +1345,6 @@ migrate_f2b_increment() {
   done
 }
 
-# Fail2Ban 依赖包：非 systemd 环境需要 rsyslog 提供日志
 f2b_packages() {
   case "$PKG_MGR" in
     apt)
@@ -1475,7 +1410,6 @@ check_f2b_install() {
 
     _ensure_f2b_log_ready
 
-    # 先生成配置文件（含递增参数 + 数据库配置），保证后续 restart 能读到完整配置
     if [ ! -f "$JAIL_CONF" ]; then
       local init_jail
       if init_jail=$(generate_default_jail_conf); then
@@ -1485,22 +1419,17 @@ check_f2b_install() {
       fi
     fi
 
-    # 确保数据库目录存在（指数递增依赖数据库持久化 IP 历史封禁次数）
     [ ! -d "/var/lib/fail2ban" ] && {
       mkdir -p /var/lib/fail2ban
       chmod 755 /var/lib/fail2ban
     }
 
     svc_enable fail2ban
-    # 关键修复：包管理器安装时可能已经自动启动 fail2ban（读的是默认 jail.conf），
-    # 此时若用 svc_start 就是空操作，导致刚写入的 jail.local 不被加载。
-    # 必须用 svc_restart 强制重读配置，否则指数递增不生效，直到 reboot 才行。
     if ! svc_restart fail2ban; then
       err "Fail2Ban 服务启动失败，请检查服务日志。"
       return 1
     fi
 
-    # 轮询确认服务真正就绪（首次启动可能稍慢）
     if wait_f2b_ready; then
       ok "Fail2Ban 安装并启动完成！"
     else
@@ -1510,7 +1439,6 @@ check_f2b_install() {
     return 0
   fi
 
-  # 已安装 fail2ban-client，但 /etc/fail2ban 目录缺失 = 残缺安装
   if [ ! -d "/etc/fail2ban" ]; then
     err "Fail2Ban 处于残缺状态：命令存在但 /etc/fail2ban 目录缺失"
     screen "Fail2Ban 修复"
@@ -1539,7 +1467,6 @@ check_f2b_install() {
         svc_stop fail2ban 2>/dev/null
         svc_disable fail2ban 2>/dev/null
         pkg_remove fail2ban
-        # 兜底：apt 失败时直接用 dpkg 清（dpkg 数据库损坏场景）
         hash -r 2>/dev/null
         if command -v fail2ban-client &>/dev/null; then
           if [ "$PKG_MGR" = "apt" ]; then
@@ -1561,7 +1488,6 @@ check_f2b_install() {
     esac
   fi
 
-  # Debian/Ubuntu systemd 环境补齐可能缺失的 python3-systemd（提前手动装过 fail2ban 的场景）
   if [ "$PKG_MGR" = "apt" ] && [ "$INIT_SYS" = "systemd" ] && ! pkg_is_installed python3-systemd; then
     warn "检测到 systemd 环境缺少 python3-systemd，正在补装..."
     if ! pkg_install python3-systemd; then
@@ -1582,7 +1508,6 @@ check_f2b_install() {
   local was_running=0
   [ -f "$F2B_BACKUP_DIR/was-running" ] && was_running=1
 
-  # 记录配置修改前的哈希（md5sum 更高效，避免大文件全文对比）
   local conf_hash_before=""
   [ -f "$JAIL_CONF" ] && conf_hash_before=$(md5sum "$JAIL_CONF" 2>/dev/null | awk '{print $1}')
 
@@ -1616,7 +1541,6 @@ check_f2b_install() {
       fi
       rm -f "$tmp_d"
     fi
-    # 迁移老配置：把 [sshd] 段错放的递增参数挪到 [DEFAULT] + 确保数据库配置存在
     if ! migrate_f2b_increment; then
       err "Fail2Ban 递增配置迁移失败，已恢复原配置。"
       restore_f2b_config
@@ -1646,7 +1570,6 @@ check_f2b_install() {
       fi
       rm -f "$tmp_add"
     else
-      # 保证 [sshd] 段基本参数齐全（不含递增参数，那些归 [DEFAULT]）
       local current_port
       if ! current_port=$(get_sshd_config_vals "Port" | paste -sd ',' -) || [ -z "$current_port" ]; then
         err "无法解析 SSH 端口，已恢复 Fail2Ban 原配置。"
@@ -1672,14 +1595,11 @@ check_f2b_install() {
     fi
   fi
 
-  # 关键修复：上面可能有迁移/补全动作改动了 jail.local，
-  # 用哈希对比判断配置是否真变化，避免每次进菜单都触发 Restore Ban 刷屏。
   local conf_hash_after=""
   [ -f "$JAIL_CONF" ] && conf_hash_after=$(md5sum "$JAIL_CONF" 2>/dev/null | awk '{print $1}')
 
   local f2b_apply_ok=1
   if [ "$conf_hash_before" != "$conf_hash_after" ]; then
-    # 配置有变化：重载或启动服务让新配置生效
     if fail2ban-client ping >/dev/null 2>&1; then
       restart_f2b || f2b_apply_ok=0
     else
@@ -1693,7 +1613,6 @@ check_f2b_install() {
       fi
     fi
   else
-    # 配置未变化：仅做服务状态兜底，避免每次进菜单重启导致 Restore Ban 刷屏
     if ! fail2ban-client ping >/dev/null 2>&1; then
       warn "Fail2Ban 服务未运行，正在尝试启动..."
       svc_start fail2ban
@@ -1719,7 +1638,6 @@ check_f2b_install() {
 }
 
 remove_fail2ban_fallback_files() {
-  # 仅清理 Fail2Ban 的已知文件名，绝不使用宽泛的 fail2ban-* 通配符。
   local f
   for f in \
     /usr/bin/fail2ban-client /usr/bin/fail2ban-server \
@@ -1745,14 +1663,11 @@ uninstall_f2b() {
   svc_disable fail2ban
   pkg_remove fail2ban
   # 清 bash 命令缓存：否则 command -v 仍返回已删除的旧路径，
-  # 导致卸载后状态仍显示"已安装 / 已停止"。
   hash -r 2>/dev/null
-  # 兜底：apt 卸载失败时用 dpkg 强制清除（dpkg 数据库损坏 / 静默失败场景）
   if [ "$PKG_MGR" = "apt" ] && { command -v fail2ban-client &>/dev/null || dpkg-query -W fail2ban >/dev/null 2>&1; }; then
     warn "检测到 Fail2Ban 残留，尝试 dpkg 强制清除..."
     dpkg --purge --force-all fail2ban 2>/dev/null || true
   fi
-  # 再兜底：仅删除已知的 Fail2Ban 二进制文件名。
   remove_fail2ban_fallback_files
   hash -r 2>/dev/null
   read -rp "${C}›${N} 是否同时删除配置目录 /etc/fail2ban？[y/N]: " del_conf
@@ -1876,7 +1791,6 @@ validate_ip_or_cidr() {
   if [[ "$address" == *:* ]]; then
     local groups=() group_count=0
     if [[ "$address" == *::* ]]; then
-      # IPv6 compression may occur exactly once and must replace at least one group.
       local remainder="${address/::/}"
       [[ "$remainder" != *::* ]] || return 1
       left="${address%%::*}"
@@ -2084,9 +1998,7 @@ manage_fail2ban_menu() {
       6) view_f2b_logs ;;
       7) menu_f2b_exponential ;;
       8) toggle_f2b_service ;;
-      9) # 卸载后根据返回值决定是否返回主菜单：
-        #   uninstall_f2b 返回 0 = 卸载完成 → 返回主菜单
-        #   uninstall_f2b 返回 1 = 用户取消 → 留在本菜单
+      9)
         if uninstall_f2b; then
           return
         fi
@@ -2095,7 +2007,6 @@ manage_fail2ban_menu() {
   done
 }
 
-# ============ 状态面板 ============
 show_status() {
   local dump port ports pwd_auth kbd_auth pubkey_auth root_login
   if ! dump=$(_sshd_dump_config); then
@@ -2145,7 +2056,6 @@ show_status() {
   row "SSH 端口" "${C}${port}${N}"
 }
 
-# ============ 密钥生成 ============
 generate_vps_keypair() {
   info "准备在 VPS 上生成新的 ED25519 密钥..."
   local key_file="${HOME}/.ssh/PrivateKey.pem"
@@ -2167,7 +2077,6 @@ generate_vps_keypair() {
   }
   chmod 700 "$work_dir"
 
-  # 先在临时目录生成，成功后再替换旧文件，避免生成失败导致旧私钥丢失。
   if ! ssh-keygen -t ed25519 -C "" -f "$work_dir/PrivateKey.pem" -N "" -q; then
     rm -rf "$work_dir"
     err "密钥生成失败，旧密钥未被修改。"
@@ -2245,7 +2154,6 @@ generate_vps_keypair() {
   fi
 }
 
-# ============ 密钥登录开关 ============
 toggle_pubkey_login() {
   local current confirm="" confirm_risky=""
   if ! current=$(read_sshd_config_val "PubkeyAuthentication"); then
@@ -2506,7 +2414,6 @@ install_key_menu() {
   done
 }
 
-# ============ 已存公钥管理 ============
 manage_keys_menu() {
   init_ssh_dir
   local auth_file="${HOME}/.ssh/authorized_keys"
@@ -2572,7 +2479,6 @@ manage_keys_menu() {
     if is_q "$key_action"; then
       return
     elif [ "$key_action" == "all" ]; then
-      # 危险检查：密码登录已禁用时清空全部公钥会锁死
       local password_auth
       if ! password_auth=$(read_sshd_config_val "PasswordAuthentication"); then
         sleep 1
@@ -2601,7 +2507,6 @@ manage_keys_menu() {
       local target_idx=$((key_action - 1))
       local target_line_num="${key_lines[$target_idx]}"
 
-      # 危险检查：密码登录已禁用 + 只剩最后一个公钥时删除会锁死
       local password_auth
       if ! password_auth=$(read_sshd_config_val "PasswordAuthentication"); then
         sleep 1
@@ -2636,7 +2541,6 @@ manage_keys_menu() {
   done
 }
 
-# ============ 密码登录开关 ============
 toggle_password_login() {
   local current confirm="" root_confirm="" pwd_confirm="" risky_confirm=""
   if ! current=$(read_sshd_config_val "PasswordAuthentication"); then
@@ -2672,7 +2576,6 @@ toggle_password_login() {
     fi
   else
     warn "禁用密码登录前，请务必确认密钥登录能够成功！"
-    # 危险检查：密钥登录不可用时禁用密码登录会锁死
     local pubkey_auth
     if ! pubkey_auth=$(read_sshd_config_val "PubkeyAuthentication"); then
       sleep 1
@@ -2798,7 +2701,6 @@ rollback_ssh_port_change() {
   selinux_rollback_ssh_port
 }
 
-# ============ 修改 SSH 端口 ============
 change_ssh_port() {
   local current_port firewall_backend="" firewall_rule_existed=0 dropin_confirm=""
   FIREWALL_BACKEND=""
@@ -2897,7 +2799,6 @@ change_ssh_port() {
     fi
   fi
 
-  # OpenSSH Port 为多值累加指令；若 drop-in 文件中存在额外 Port，提醒并允许在本事务内注释
   if [ -d "$SSHD_CONF_DIR" ]; then
     local extra_port_files
     extra_port_files=$(grep -lriE '^[[:space:]]*Port[[:space:]]+' "$SSHD_CONF_DIR"/*.conf 2>/dev/null || true)
@@ -2993,11 +2894,6 @@ change_ssh_port() {
   pause
 }
 
-#------------------------------------------------------------------------------
-# 第 5 层：业务功能——系统优化、Docker 与状态展示
-# Docker 包名/候选版本来自发行版仓库；包操作经统一进度适配器。
-#------------------------------------------------------------------------------
-# ============ 系统优化模块 ============
 backup_sysctl_conf() {
   [ -n "$SYSCTL_BACKUP_FILE" ] && rm -f "$SYSCTL_BACKUP_FILE"
   _tx_backup_file "$SYSCTL_CONF_FILE" "sysctl-backup"
@@ -3142,7 +3038,6 @@ run_system_cleanup() {
       run_with_progress "清理 Alpine 软件包缓存" apk cache clean || return 1
     fi
   fi
-  # 只清理超过 7 天的临时文件，避免递归删除仍在使用的目录。
   find /tmp -xdev -mindepth 1 -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
   find /tmp -xdev -mindepth 1 -maxdepth 1 -type l -mtime +7 -delete 2>/dev/null || true
   if command -v docker &>/dev/null; then
@@ -3727,12 +3622,6 @@ screen() {
   if [ -n "$notice" ]; then printf '%s' "$notice"; hr; fi
 }
 
-
-#------------------------------------------------------------------------------
-# 第 6 层：交互与应用入口
-# 菜单负责路由到业务函数；检测和依赖准备在主循环前完成。
-#------------------------------------------------------------------------------
-# ============ 主逻辑 ============
 detect_os
 detect_pkg_mgr
 detect_init
