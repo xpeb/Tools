@@ -1216,8 +1216,22 @@ nft_install() {
   touch "$NFT_MARK"
 }
 
+nft_used_elsewhere() {
+  local d
+  for d in /usr/local/etc/xray /usr/local/etc/sing-box /usr/local/etc/hysteria \
+           /usr/local/etc/mita /usr/local/etc/shadowsocks /usr/local/etc/snell; do
+    [ "$d" = "$DIR" ] && continue
+    [ -f "$d/.nft-installed" ] && return 0
+  done
+  return 1
+}
+
 nft_pkg_remove() {
   nft_present || return 0
+  if nft_used_elsewhere; then
+    dim "其他脚本仍在使用 nftables，跳过卸载"
+    return 0
+  fi
   dim "卸载 nftables…"
   if [ "$PM" = apt ]; then
     apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1

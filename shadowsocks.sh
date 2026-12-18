@@ -303,7 +303,7 @@ reload() {
   n=$(n_inb 2>/dev/null || echo 0)
   if [ "${n:-0}" -eq 0 ]; then
     if [ "${1:-}" = start ]; then err "暂无入站，无法启动"; return 1; fi
-    svc stop; guard_refresh; inf "暂无入站"; return 0
+    svc disable; svc stop; guard_refresh; inf "暂无入站"; return 0
   fi
   svc enable
   svc restart
@@ -640,8 +640,8 @@ pick_tag() {
   list_servers || return 1
   ask c "序号" ""
   [[ $c =~ ^[0-9]{1,6}$ ]] || return 1
-  c=$((10#$c)); [ "$c" -ge 1 ] || return 1
-  PICKED=$(jq -r --argjson i "$((c - 1))" '.servers[$i] | (.remarks // ("ss-" + (.server_port|tostring)) // empty)' "$CFG" 2>/dev/null)
+  c=$((10#$c)); [ "$c" -ge 1 ] && [ "$c" -le "$(n_inb)" ] || return 1
+  PICKED=$(jq -r --argjson i "$((c - 1))" '.servers[$i] | (.remarks // ("ss-" + (.server_port|tostring)))' "$CFG" 2>/dev/null)
   [ -n "$PICKED" ]
 }
 
@@ -651,7 +651,13 @@ menu_add() {
   choose_method method || return
   choose_mode modev || return
   kind=$(mode_kind "$modev")
-  ask_port port "$(kind_label "$kind")" 8388 "$kind" || return
+  while :; do
+    ask_port port "$(kind_label "$kind")" 8388 "$kind" || return
+    if jq -e --argjson p "$port" '.servers|any(.server_port==$p)' "$CFG" >/dev/null 2>&1; then
+      bad "端口 $port 已被其他入站使用"; continue
+    fi
+    break
+  done
   ask_pass pw "$method" || return
   addr=$(listen_addr "$(cur_listen)")
   tag="ss-$port"
@@ -892,8 +898,22 @@ nft_install() {
   touch "$NFT_MARK"
 }
 
+nft_used_elsewhere() {
+  local d
+  for d in /usr/local/etc/xray /usr/local/etc/sing-box /usr/local/etc/hysteria \
+           /usr/local/etc/mita /usr/local/etc/shadowsocks /usr/local/etc/snell; do
+    [ "$d" = "$DIR" ] && continue
+    [ -f "$d/.nft-installed" ] && return 0
+  done
+  return 1
+}
+
 nft_pkg_remove() {
   nft_present || return 0
+  if nft_used_elsewhere; then
+    dim "其他脚本仍在使用 nftables，跳过卸载"
+    return 0
+  fi
   dim "卸载 nftables…"
   if [ "$PM" = apt ]; then
     apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
@@ -921,15 +941,16 @@ fetch_file() {   # fetch_file 文件 URL...
 
 # ── 禁止大陆访问 (nftables 拦截大陆来源到代理端口) ──
 guard_fetch_cn() {
-  [ -s "$GUARD_LIST" ] && return 0
-  dim "下载大陆 IP 列表…"
-  fetch_file "$GUARD_LIST" \
-    https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
-    https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
-    || { err "下载大陆 IP 列表失败"; return 1; }
-  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
-    || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
-  chmod 644 "$GUARD_LIST"
+  if [ ! -s "$GUARD_LIST" ] || ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST"; then
+    dim "下载大陆 IP 列表…"
+    fetch_file "$GUARD_LIST" \
+      https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
+      https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
+      || { rm -f "$GUARD_LIST"; err "下载大陆 IP 列表失败"; return 1; }
+    grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
+      || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
+    chmod 644 "$GUARD_LIST"
+  fi
 }
 
 guard_cn_elements() {   # nft 集合元素

@@ -321,7 +321,7 @@ reload() {
   local p proto
   if ! has_inbound; then
     if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
-    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+    svc stop; svc disable; guard_refresh; inf "尚未新增入站"; return 0
   fi
   svc enable
   svc restart
@@ -361,7 +361,6 @@ meta_update() { if jq "$@" "$META" >"$META.tmp" 2>/dev/null; then mv -f "$META.t
 
 gen_pass() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 has_inbound() { [ -f "$CFG" ] && jq -e '((.users|length)>0) and ((.portBindings|length)>0)' "$CFG" >/dev/null 2>&1; }
-need_inbound() { has_inbound || { err "尚未新增入站，请先选择「新增入站」"; return 1; }; }
 
 valid_user_name() { local _n="${1:-}"; [ -n "$_n" ] || return 1; [ "$(printf '%s' "$_n" | wc -c | tr -d ' ')" -le 64 ]; }
 
@@ -601,12 +600,14 @@ menu_users() {
 
 # ── 新增入站 ──
 menu_add() {
-  local c proto spec bounds s e new name pw n
+  local c proto spec bounds s e new name pw n defspec=
   screen "新增入站"
   choose c "端口协议" "TCP" "UDP" || return
   case $c in 1) proto=TCP ;; 2) proto=UDP ;; esac
+  n=$(jq '.portBindings|length' "$CFG" 2>/dev/null || echo 0)
+  [ "${n:-0}" -eq 0 ] && defspec=2027
   while :; do
-    ask spec "端口${D}(1025-65535 或 2012-2022 范围，默认 2027，0=返回)${N}" "2027"
+    ask spec "端口${D}(1025-65535 或 2012-2022 范围，0=返回)${N}" "$defspec"
     [ "$spec" = 0 ] && return
     bounds=$(spec_bounds "$spec") || { bad "端口格式无效 (1025-65535)"; continue; }
     read -r s e <<<"$bounds"
@@ -857,8 +858,22 @@ nft_install() {
   touch "$NFT_MARK"
 }
 
+nft_used_elsewhere() {
+  local d
+  for d in /usr/local/etc/xray /usr/local/etc/sing-box /usr/local/etc/hysteria \
+           /usr/local/etc/mita /usr/local/etc/shadowsocks /usr/local/etc/snell; do
+    [ "$d" = "$DIR" ] && continue
+    [ -f "$d/.nft-installed" ] && return 0
+  done
+  return 1
+}
+
 nft_pkg_remove() {
   nft_present || return 0
+  if nft_used_elsewhere; then
+    dim "其他脚本仍在使用 nftables，跳过卸载"
+    return 0
+  fi
   dim "卸载 nftables…"
   if [ "$PM" = apt ]; then
     apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
@@ -886,15 +901,16 @@ fetch_file() {   # fetch_file 文件 URL...
 
 # ── 禁止大陆访问 (nftables 拦截大陆来源到代理端口) ──
 guard_fetch_cn() {
-  [ -s "$GUARD_LIST" ] && return 0
-  dim "下载大陆 IP 列表…"
-  fetch_file "$GUARD_LIST" \
-    https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
-    https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
-    || { err "下载大陆 IP 列表失败"; return 1; }
-  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
-    || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
-  chmod 644 "$GUARD_LIST"
+  if [ ! -s "$GUARD_LIST" ] || ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST"; then
+    dim "下载大陆 IP 列表…"
+    fetch_file "$GUARD_LIST" \
+      https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
+      https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
+      || { rm -f "$GUARD_LIST"; err "下载大陆 IP 列表失败"; return 1; }
+    grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
+      || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
+    chmod 644 "$GUARD_LIST"
+  fi
 }
 
 guard_cn_elements() {   # nft 集合元素

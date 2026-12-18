@@ -298,7 +298,7 @@ logs_live() {
 reload() {
   if ! has_inbound; then
     if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
-    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+    svc stop; svc disable; guard_refresh; inf "尚未新增入站"; return 0
   fi
   svc enable
   svc restart
@@ -331,7 +331,6 @@ get_ip() {
 # ── 元数据与 YAML 渲染 ──
 meta_get() { [ -f "$META" ] && jq -r --arg k "$1" 'if has($k) then (.[$k] | tostring) else "" end' "$META" 2>/dev/null; }
 has_inbound() { [ -f "$META" ] && jq -e 'type=="object" and (.listen_port != null)' "$META" >/dev/null 2>&1; }
-need_inbound() { has_inbound || { err "尚未新增入站，请先选择「新增入站」"; return 1; }; }
 yqstr() { jq -Rn --arg v "$1" '$v'; }
 
 valid_host() { [[ "${1:-}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; }
@@ -653,10 +652,11 @@ menu_basic() {
 }
 
 menu_add() {
-  local c t mode port pw d def_pw new
+  local c t mode port pw d def_pw new oldport=
   local lm=(dual v4 v6)
   screen "新增入站"
   if has_inbound; then
+    oldport=$(meta_get listen_port)
     yn "已存在入站，重新创建将覆盖当前配置（旧链接失效）?" n || return
   fi
   choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
@@ -670,7 +670,7 @@ menu_add() {
       bad "端口 1-65535"; continue
     fi
     port=$((10#$port))
-    if port_in_use "$port" udp; then bad "UDP $port 已占用"; continue; fi
+    if [ "$port" != "$oldport" ] && port_in_use "$port" udp; then bad "UDP $port 已占用"; continue; fi
     break
   done
   def_pw=$(gen_pass)
@@ -1010,8 +1010,22 @@ nft_install() {
   touch "$NFT_MARK"
 }
 
+nft_used_elsewhere() {
+  local d
+  for d in /usr/local/etc/xray /usr/local/etc/sing-box /usr/local/etc/hysteria \
+           /usr/local/etc/mita /usr/local/etc/shadowsocks /usr/local/etc/snell; do
+    [ "$d" = "$DIR" ] && continue
+    [ -f "$d/.nft-installed" ] && return 0
+  done
+  return 1
+}
+
 nft_pkg_remove() {
   nft_present || return 0
+  if nft_used_elsewhere; then
+    dim "其他脚本仍在使用 nftables，跳过卸载"
+    return 0
+  fi
   dim "卸载 nftables…"
   if [ "$PM" = apt ]; then
     apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
@@ -1039,15 +1053,16 @@ fetch_file() {   # fetch_file 文件 URL...
 
 # ── 禁止大陆访问 (nftables 拦截大陆来源到代理端口) ──
 guard_fetch_cn() {
-  [ -s "$GUARD_LIST" ] && return 0
-  dim "下载大陆 IP 列表…"
-  fetch_file "$GUARD_LIST" \
-    https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
-    https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
-    || { err "下载大陆 IP 列表失败"; return 1; }
-  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
-    || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
-  chmod 644 "$GUARD_LIST"
+  if [ ! -s "$GUARD_LIST" ] || ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST"; then
+    dim "下载大陆 IP 列表…"
+    fetch_file "$GUARD_LIST" \
+      https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
+      https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
+      || { rm -f "$GUARD_LIST"; err "下载大陆 IP 列表失败"; return 1; }
+    grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
+      || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
+    chmod 644 "$GUARD_LIST"
+  fi
 }
 
 guard_cn_elements() {   # nft 集合元素

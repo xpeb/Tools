@@ -314,6 +314,11 @@ svc_enable() {
   else rc-update add $SVC default >/dev/null 2>&1; fi
 }
 
+svc_disable() {
+  if [ "$INIT" = systemd ]; then systemctl disable $SVC >/dev/null 2>&1
+  else rc-update del $SVC default >/dev/null 2>&1; fi
+}
+
 is_up() {
   if [ "$INIT" = systemd ]; then systemctl is-active --quiet $SVC 2>/dev/null
   else rc-service $SVC status 2>/dev/null | grep -q started; fi
@@ -336,7 +341,7 @@ logs_live() {
 reload() {
   if ! has_cfg; then
     if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
-    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+    svc stop; svc_disable; guard_refresh; inf "尚未新增入站"; return 0
   fi
   svc_enable
   svc "${1:-restart}"
@@ -584,10 +589,11 @@ menu_show() {
 
 # ── 新增入站 ──
 menu_add() {
-  local c psk defpsk
+  local c psk defpsk oldport=
   local lm=(dual v4 v6)
   screen "新增入站"
   if has_cfg; then
+    cfg_load; oldport=$PORT
     yn "已存在入站，重新创建将重置端口/PSK（旧链接失效），继续?" n || return
   fi
   choose c "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
@@ -597,7 +603,11 @@ menu_add() {
     inf "未检测到公网 IPv6，仅监听 IPv4"
     LMODE=v4
   fi
-  ask_port PORT "$DEFAULT_PORT" || return
+  if [ -n "$oldport" ]; then
+    ask_new_port PORT "$oldport" || return
+  else
+    ask_port PORT "$DEFAULT_PORT" || return
+  fi
   defpsk=$(openssl rand -hex 16)
   while :; do
     ask psk "PSK${D}(12-255 字节，回车随机，0=返回)${N}" "$defpsk"
@@ -862,8 +872,22 @@ nft_install() {
   touch "$NFT_MARK"
 }
 
+nft_used_elsewhere() {
+  local d
+  for d in /usr/local/etc/xray /usr/local/etc/sing-box /usr/local/etc/hysteria \
+           /usr/local/etc/mita /usr/local/etc/shadowsocks /usr/local/etc/snell; do
+    [ "$d" = "$DIR" ] && continue
+    [ -f "$d/.nft-installed" ] && return 0
+  done
+  return 1
+}
+
 nft_pkg_remove() {
   nft_present || return 0
+  if nft_used_elsewhere; then
+    dim "其他脚本仍在使用 nftables，跳过卸载"
+    return 0
+  fi
   dim "卸载 nftables…"
   if [ "$PM" = apt ]; then
     apt-get purge -y nftables >/dev/null 2>&1 || apt-get remove --purge -y nftables >/dev/null 2>&1
@@ -891,15 +915,16 @@ fetch_file() {   # fetch_file 文件 URL...
 
 # ── 禁止大陆访问 (nftables 拦截大陆来源到代理端口) ──
 guard_fetch_cn() {
-  [ -s "$GUARD_LIST" ] && return 0
-  dim "下载大陆 IP 列表…"
-  fetch_file "$GUARD_LIST" \
-    https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
-    https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
-    || { err "下载大陆 IP 列表失败"; return 1; }
-  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
-    || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
-  chmod 644 "$GUARD_LIST"
+  if [ ! -s "$GUARD_LIST" ] || ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST"; then
+    dim "下载大陆 IP 列表…"
+    fetch_file "$GUARD_LIST" \
+      https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt \
+      https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone \
+      || { rm -f "$GUARD_LIST"; err "下载大陆 IP 列表失败"; return 1; }
+    grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' "$GUARD_LIST" \
+      || { rm -f "$GUARD_LIST"; err "大陆 IP 列表格式无效"; return 1; }
+    chmod 644 "$GUARD_LIST"
+  fi
 }
 
 guard_cn_elements() {   # nft 集合元素

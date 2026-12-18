@@ -1112,7 +1112,7 @@ verify_binary_compat() {
 }
 
 fetch_release_info() {
-  local arch_p arch_a variant="" api_json="" eff_url="" html=""
+  local arch_p arch_a api_json="" eff_url="" html=""
   case "$(uname -m)" in
     x86_64 | amd64)
       arch_p="amd64"
@@ -1127,7 +1127,6 @@ fetch_release_info() {
       return 1
       ;;
   esac
-  ((IS_MUSL == 1)) && variant="_no-plugin"
 
   local rel_page="https://github.com/${OFFICIAL_REPO}/releases/latest"
   local rel_proxy="${GH_PROXY}${rel_page}"
@@ -1147,7 +1146,7 @@ fetch_release_info() {
 
   if [[ -n $api_json ]] && jq -e '.tag_name' >/dev/null 2>&1 <<<"$api_json"; then
     LATEST_TAG=$(jq -r '.tag_name // empty' <<<"$api_json")
-    local asset_lines="" line url digest
+    local asset_lines="" url digest
     asset_lines=$(jq -r --arg ap "$arch_p" --arg aa "$arch_a" '
       (.assets // [])[]
       | select((.name | ascii_downcase | contains("linux"))
@@ -1921,7 +1920,8 @@ config_manage() {
         ;;
       4)
         echo
-        local def_mk="cpa_$(gen_random_secret 12)" new_mk mgmt_sec="management"
+        local def_mk new_mk mgmt_sec="management"
+        def_mk="cpa_$(gen_random_secret 12)"
         grep -qE '^management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" || {
           grep -qE '^remote-management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" && mgmt_sec="remote-management"
         }
