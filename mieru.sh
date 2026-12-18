@@ -408,6 +408,7 @@ binding_conflict() {
 
 cfg_init() {
   mkdir -p "$DIR"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   [ -f "$META" ] || echo '{}' >"$META"
   if [ ! -f "$CFG" ] || ! jq -e 'type=="object" and (.portBindings|type)=="array" and (.users|type)=="array"' "$CFG" >/dev/null 2>&1; then
     jq -n '{

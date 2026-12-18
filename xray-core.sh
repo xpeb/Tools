@@ -397,6 +397,7 @@ egress_json() {
 # 私网/回环由 freedom 默认拦截
 cfg_init() {
   mkdir -p "$DIR" "$CERTS"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   [ -f "$CFG" ] || jq -n --argjson s "$(egress_json v4first)" '
     {log:{logLevel:"warning"}, inbounds:[],
      outbounds:[{tag:"direct",protocol:"freedom",streamSettings:{sockopt:$s}}]}' >"$CFG"
@@ -1686,6 +1687,7 @@ main() {
   else
     cfg_init
     refresh_ver
+    svc_write
   fi
   menu_main
 }

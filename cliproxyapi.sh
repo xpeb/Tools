@@ -64,7 +64,6 @@ UI_W=60
 RULE=""
 
 info() { printf "  ${D}·${N} %s\n" "$*"; }
-note() { printf "  ${C}i${N} %s\n" "$*"; }
 warn() { printf "  ${Y}!${N} %s\n" "$*"; }
 ok() { printf "  ${G}✓${N} %s\n" "$*"; }
 err() { printf "  ${R}✗${N} %s\n" "$*" >&2; }
@@ -540,10 +539,7 @@ parse_yaml_list() { # $1=key [$2=父级section] [$3=文件路径]
 }
 
 get_api_keys() {
-  local keys=""
-  keys=$(parse_yaml_list "api-keys" "access")
-  [[ -n $keys ]] || keys=$(parse_yaml_list "api-keys" "")
-  printf '%s' "$keys"
+  parse_yaml_list "api-keys" "access"
 }
 
 api_key_count() {
@@ -854,6 +850,13 @@ replace_yaml_api_keys() { # $1=换行分隔的 api-keys 列表
       if (in_old_list) {
         if (line ~ /^[[:space:]]+-/ || line ~ /^[[:space:]]*(#.*)?$/) next
         in_old_list = 0
+      }
+      if (line ~ /^remote-management:[[:space:]]*(#.*)?$/) {
+        in_old_sec = 1; next
+      }
+      if (in_old_sec) {
+        if (line ~ /^[^[:space:]#]/) in_old_sec = 0
+        else next
       }
       print line
     }
@@ -1399,14 +1402,12 @@ deploy() {
   local SECRET_KEY="" CLIENT_KEYS="" raw_client_key="" raw_domain="" PROXY_DOMAIN="" old_domain=""
 
   old_key=$(parse_yaml_val "secret-key" "management")
-  [[ -n $old_key ]] || old_key=$(parse_yaml_val "secret-key" "remote-management")
   local key_is_hashed=0
   if [[ $old_key == \$2[abxy]\$* ]]; then
     key_is_hashed=1
     old_key=""
   fi
   old_remote=$(parse_yaml_val "allow-remote" "management")
-  [[ -n $old_remote ]] || old_remote=$(parse_yaml_val "allow-remote" "remote-management")
   old_remote="${old_remote:-true}"
 
   old_keys=$(get_api_keys)
@@ -1719,7 +1720,6 @@ view_status() {
   cur_domain=$(get_domain)
   svc_ctl is-enabled && auto_lbl="${G}已开启${N}" || auto_lbl="${D}已关闭${N}"
   allow_rem=$(parse_yaml_val "allow-remote" "management")
-  [[ -n $allow_rem ]] || allow_rem=$(parse_yaml_val "allow-remote" "remote-management")
   key_cnt=$(api_key_count)
   if ((key_cnt > 0)); then
     key_badge="${G}已配置 (${key_cnt} 个)${N}"
@@ -1811,9 +1811,7 @@ config_manage() {
     keys_raw=$(get_api_keys)
     key_cnt=$(api_key_count)
     allow_rem=$(parse_yaml_val "allow-remote" "management")
-    [[ -n $allow_rem ]] || allow_rem=$(parse_yaml_val "allow-remote" "remote-management")
     mgmt_state=$(parse_yaml_val "secret-key" "management")
-    [[ -n $mgmt_state ]] || mgmt_state=$(parse_yaml_val "secret-key" "remote-management")
 
     ui_kv "管理面板" "${C}${base_url}/management.html${N}"
     if [[ $mgmt_state == \$2[abxy]\$* ]]; then
@@ -1922,9 +1920,6 @@ config_manage() {
         echo
         local def_mk new_mk mgmt_sec="management"
         def_mk="cpa_$(gen_random_secret 12)"
-        grep -qE '^management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" || {
-          grep -qE '^remote-management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" && mgmt_sec="remote-management"
-        }
         ask "请输入新的管理后台密钥 (secret-key)" "$def_mk" || continue
         new_mk="$REPLY"
         if [[ $new_mk =~ [[:cntrl:]] || -z ${new_mk//[[:space:]]/} ]]; then
@@ -1944,9 +1939,6 @@ config_manage() {
         ;;
       5)
         local next_rem="true" mgmt_sec="management"
-        grep -qE '^management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" || {
-          grep -qE '^remote-management:[[:space:]]*(#.*)?$' "$CONFIG_PATH" && mgmt_sec="remote-management"
-        }
         [[ $allow_rem == "true" ]] && next_rem="false"
         create_backup "auto"
         if update_yaml_scalar "$mgmt_sec" "allow-remote" "$next_rem" 0; then

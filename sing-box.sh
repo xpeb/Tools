@@ -388,6 +388,7 @@ core_install() {
 
 cfg_init() {
   mkdir -p "$DIR" "$CERTS"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   if [ ! -f "$CFG" ]; then
     cat >"$CFG" <<'EOF'
 {
@@ -1800,6 +1801,7 @@ main() {
   else
     cfg_init
     refresh_ver
+    svc_write
   fi
   menu_main
 }

@@ -467,8 +467,16 @@ apply_meta() {
 
 cfg_init() {
   mkdir -p "$DIR" "$CERTS" "$ACME_DIR"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   [ -f "$META" ] || echo '{}' >"$META"
   if has_inbound; then
+    # 清理旧版本遗留 meta 字段
+    jq 'with_entries(select(.key | IN(
+      "listen_mode","listen_port","password","bandwidth_up","bandwidth_down",
+      "obfs_type","obfs_password","masquerade_type","masquerade_value",
+      "masquerade_rewrite_host","tls_mode","cert_file","key_file","cert_host",
+      "acme_domains","acme_email","share_host","tag","disable_udp"
+    )))' "$META" >"$META.tmp" && mv -f "$META.tmp" "$META" || rm -f "$META.tmp"
     render_config "$META" "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG" || { err "配置生成失败"; exit 1; }
   fi
   fix_perms

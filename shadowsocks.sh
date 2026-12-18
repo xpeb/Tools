@@ -60,7 +60,6 @@ inf()  { say "$(dim "$@")"; }
 row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }
 kv()   { say "$(row "$@")"; }
 bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }
-pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
 on_int() { echo; exit 0; }
 
 is_q() { [[ "${1:-}" =~ ^[Qq]$ ]]; }
@@ -337,6 +336,7 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 
 cfg_init() {
   mkdir -p "$DIR"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   if [ ! -f "$CFG" ] || ! jq -e '(.servers | type) == "array"' "$CFG" >/dev/null 2>&1; then
     jq -n '{servers:[],timeout:300,udp_timeout:300,no_delay:false,fast_open:false,ipv6_only:false}' >"$CFG"
   fi

@@ -63,7 +63,6 @@ inf()  { say "$(dim "$@")"; }
 row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
 kv()   { say "$(row "$@")"; }                            # 同上，入结果区
 bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 校验提示（不入结果区）
-pipe_say() { local l; while IFS= read -r l; do say "$l"; done; }
 on_int() { echo; exit 0; }
 
 # 菜单项: item 序号 名称 [颜色]
@@ -471,6 +470,7 @@ cfg_save() {
 
 cfg_init() {
   mkdir -p "$DIR"
+  rm -f "$DIR/new.json" "$DIR/.new.json" "$DIR/.meta.new.json" "$DIR/.config.new.yaml" "$CFG.tmp" "$META.tmp" "$RELAY_NFT.tmp" 2>/dev/null
   [ -f "$META" ] || echo '{}' >"$META"
   fix_perms
 }
@@ -1434,6 +1434,8 @@ main() {
     cfg_init
     refresh_ver
     svc_write
+    # 启动时规范化现有配置，清理旧版本残留字段
+    if [ -n "$VER" ] && has_cfg; then cfg_load; cfg_save; fi
   fi
   menu_main
 }
