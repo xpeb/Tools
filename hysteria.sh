@@ -108,18 +108,25 @@ pause() {
 }
 
 screen() {
-  local w=8 port notice=$BUF
+  local name=Hysteria ver=$VER st cnt=0 ports= notice=$BUF p w
   BUF=
   cls
-  printf '%sHysteria%s' "$B" "$N"
-  if [ -n "$VER" ]; then printf ' %sv%s%s' "$D" "$VER" "$N"; w=$((w + 2 + ${#VER})); fi
-  if is_up 2>/dev/null; then printf ' %s●%s 运行中' "$G" "$N"
-  else printf ' %s○%s 已停止' "$R" "$N"; fi
-  w=$((w + 9))
-  if [ -f "$META" ]; then
-    port=$(meta_get listen_port 2>/dev/null)
-    if [ -n "$port" ]; then printf ' %s:%s/udp%s' "$D" "$port" "$N"; w=$((w + 3 + ${#port})); fi
+  if is_up 2>/dev/null; then st="运行中"; else st="已停止"; fi
+  if has_inbound 2>/dev/null; then
+    cnt=1
+    p=$(meta_get listen_port 2>/dev/null)
+    [ -n "$p" ] && ports="$p/udp"
   fi
+  w=${#name}
+  [ -n "$ver" ] && w=$((w + 2 + ${#ver}))
+  w=$((w + 9 + 8 + ${#cnt}))
+  [ -n "$ports" ] && w=$((w + 8 + ${#ports}))
+  printf '%s%s%s' "$B" "$name" "$N"
+  [ -n "$ver" ] && printf ' %sv%s%s' "$D" "$ver" "$N"
+  if [ "$st" = "运行中" ]; then printf ' %s●%s 运行中' "$G" "$N"
+  else printf ' %s○%s 已停止' "$R" "$N"; fi
+  printf ' %s· 入站 %s%s' "$D" "$cnt" "$N"
+  [ -n "$ports" ] && printf ' %s· 端口 %s%s' "$D" "$ports" "$N"
   echo
   [ -n "${1:-}" ] && printf '%s› %s%s\n' "$D" "$1" "$N"
   mkhr "$w"; hr

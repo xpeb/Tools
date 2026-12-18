@@ -109,18 +109,25 @@ pause() {
 }
 
 screen() {
-  local w=11 cnt notice=$BUF
+  local name=Shadowsocks ver=$VER st cnt=0 ports= notice=$BUF w
   BUF=
   cls
-  printf '%sShadowsocks%s' "$B" "$N"
-  if [ -n "$VER" ]; then printf ' %sv%s%s' "$D" "$VER" "$N"; w=$((w + 2 + ${#VER})); fi
-  if is_up 2>/dev/null; then printf ' %s●%s 运行中' "$G" "$N"
-  else printf ' %s○%s 已停止' "$R" "$N"; fi
-  w=$((w + 9))
+  if is_up 2>/dev/null; then st="运行中"; else st="已停止"; fi
   if [ -f "$CFG" ]; then
-    cnt=$(n_inb 2>/dev/null)
-    if [ -n "$cnt" ]; then printf ' %s入站 %s%s' "$D" "$cnt" "$N"; w=$((w + 6 + ${#cnt})); fi
+    cnt=$(jq -r '.servers|length' "$CFG" 2>/dev/null)
+    [ -n "$cnt" ] || cnt=0
+    ports=$(jq -r '[.servers[] | ((.server_port|tostring) + "/" + (if (.mode // "tcp_and_udp") == "tcp_only" then "tcp" elif (.mode // "tcp_and_udp") == "udp_only" then "udp" else "tcp+udp" end))] | if length > 3 then (.[0:3]|join(",")) + ",+" + ((length - 3)|tostring) else join(",") end' "$CFG" 2>/dev/null)
   fi
+  w=${#name}
+  [ -n "$ver" ] && w=$((w + 2 + ${#ver}))
+  w=$((w + 9 + 8 + ${#cnt}))
+  [ -n "$ports" ] && w=$((w + 8 + ${#ports}))
+  printf '%s%s%s' "$B" "$name" "$N"
+  [ -n "$ver" ] && printf ' %sv%s%s' "$D" "$ver" "$N"
+  if [ "$st" = "运行中" ]; then printf ' %s●%s 运行中' "$G" "$N"
+  else printf ' %s○%s 已停止' "$R" "$N"; fi
+  printf ' %s· 入站 %s%s' "$D" "$cnt" "$N"
+  [ -n "$ports" ] && printf ' %s· 端口 %s%s' "$D" "$ports" "$N"
   echo
   [ -n "${1:-}" ] && printf '%s› %s%s\n' "$D" "$1" "$N"
   mkhr "$w"; hr

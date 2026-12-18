@@ -92,17 +92,27 @@ choose() {
 sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 screen() {
-  local w=5 cnt notice=$BUF
+  local name=Snell ver=$VER st cnt=0 ports= notice=$BUF w p
   BUF=
   cls
-  printf '%sSnell%s' "$B" "$N"
-  if [ -n "$VER" ]; then printf ' %sv%s%s' "$D" "$VER" "$N"; w=$((w + 2 + ${#VER})); fi
-  if is_up; then printf ' %s●%s 运行中' "$G" "$N"; else printf ' %s○%s 已停止' "$R" "$N"; fi
-  w=$((w + 9))
-  if [ -f "$CFG" ]; then
-    cnt=$(conf_get listen | sed 's/.*://')
-    if [ -n "$cnt" ]; then printf ' %s端口 %s%s' "$D" "$cnt" "$N"; w=$((w + 6 + ${#cnt})); fi
+  if is_up 2>/dev/null; then st="运行中"; else st="已停止"; fi
+  if has_cfg; then
+    cnt=1
+    p=$(conf_get listen | sed 's/.*://')
+    if [ -n "$p" ]; then
+      if is_v6; then ports="$p/tcp"; else ports="$p/tcp+udp"; fi
+    fi
   fi
+  w=${#name}
+  [ -n "$ver" ] && w=$((w + 2 + ${#ver}))
+  w=$((w + 9 + 8 + ${#cnt}))
+  [ -n "$ports" ] && w=$((w + 8 + ${#ports}))
+  printf '%s%s%s' "$B" "$name" "$N"
+  [ -n "$ver" ] && printf ' %sv%s%s' "$D" "$ver" "$N"
+  if [ "$st" = "运行中" ]; then printf ' %s●%s 运行中' "$G" "$N"
+  else printf ' %s○%s 已停止' "$R" "$N"; fi
+  printf ' %s· 入站 %s%s' "$D" "$cnt" "$N"
+  [ -n "$ports" ] && printf ' %s· 端口 %s%s' "$D" "$ports" "$N"
   echo
   [ -n "${1:-}" ] && printf '%s› %s%s\n' "$D" "$1" "$N"
   mkhr "$w"; hr
