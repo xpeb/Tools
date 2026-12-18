@@ -1272,8 +1272,8 @@ generate_default_jail_conf() {
   local ssh_filter
   ssh_filter=$(f2b_ssh_filter)
   local banaction="iptables-multiport"
-  if ! command -v iptables &>/dev/null && command -v nft &>/dev/null; then
-    banaction="nftables-multiport"
+  if command -v nft &>/dev/null; then
+    banaction="nftables[type=multiport]"
   fi
   local current_port
   if ! current_port=$(get_sshd_config_vals "Port" | paste -sd ',' -) || [ -z "$current_port" ]; then

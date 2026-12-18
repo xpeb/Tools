@@ -929,7 +929,7 @@ link_of() {
   name=$(urlenc "$tag$sfx")
   case $proto in
     vless)
-      q="encryption=$(urlenc "$enc")&security=$sec"
+      q="encryption=$(urlenc "$enc")&security=$([ "$sec" = enc ] && echo none || echo "$sec")"
       [ -n "$flow" ] && q+="&flow=$(urlenc "$flow")"
       if [ "$net" = xhttp ]; then q+="&type=xhttp&mode=auto&path=$(urlenc "$path")"; [ -n "$sni" ] && q+="&host=$(urlenc "$sni")"; else q+="&type=tcp"; fi
       case $sec in

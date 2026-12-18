@@ -658,7 +658,7 @@ set_egress() {
 }
 
 menu_edit() {
-  local tag proto port net sec cur d path gsvc new newtag newport id pw f edited=0 portk method n oc otype opw
+  local tag proto port net sec cur d path gsvc new newtag newport id pw f edited=0 portk method n oc otype opw m
   local -a opts acts
   screen "修改入站"
   pick_tag || return
@@ -693,6 +693,8 @@ menu_edit() {
         opts+=("重置 PSK"); acts+=(pw)
         if [ "$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.version // empty' "$CFG")" = 5 ]; then
           opts+=("修改混淆"); acts+=(obfs)
+        else
+          opts+=("修改加密模式"); acts+=(mode)
         fi
         ;;
     esac
@@ -705,7 +707,7 @@ menu_edit() {
       shadowsocks) row 类型 "Shadowsocks" ;;
       hysteria2) row 类型 "Hysteria2 / TLS$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|if .obfs.type then " / " + (.obfs.type|ascii_upcase) else "" end' "$CFG")" ;;
       anytls) row 类型 "AnyTLS / TLS" ;;
-      snell) row 类型 "Snell$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|" · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" else "" end)' "$CFG")" ;;
+      snell) row 类型 "Snell$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|" · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" elif ((.mode // "default") != "default") then " · " + (.mode|ascii_upcase) else "" end)' "$CFG")" ;;
     esac
     choose f "修改项目" "${opts[@]}" || break
     case ${acts[$((f-1))]} in
@@ -760,6 +762,15 @@ menu_edit() {
         cfg_commit "$new" || continue
         ok "伪装域名已更新"
         reload
+        ;;
+      mode)
+        cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$tag)|.mode // "default"' "$CFG")
+        choose m "Snell 加密模式" "default（混淆 + AES）" "unshaped（仅 AES）" "unsafe-raw（明文）" || continue
+        case $m in 1) m=default ;; 2) m=unshaped ;; 3) m=unsafe-raw ;; esac
+        [ "$m" = "$cur" ] && { inf "未更改"; continue; }
+        new=$(jq --arg t "$tag" --arg m "$m" '.inbounds |= map(if .tag==$t then .mode=$m else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        ok "加密模式已更新"; reload; continue
         ;;
       obfs)
         if [ "$proto" = snell ]; then
@@ -949,7 +960,7 @@ add_vless() {
 add_tls_pw() {
   local port pw tag ib
   pick_cert || return
-  ask_port port "$3" 8443 || return
+  ask_port port "$3" 443 || return
   pw=$(openssl rand -hex 16)
   tag="$2-$port"
   ib=$(jq -nc --arg ty "$1" --arg tag "$tag" --argjson port "$port" --arg p "$pw" \
@@ -960,7 +971,7 @@ add_tls_pw() {
 add_hy2() {
   local port pw tag ib oc otype="" opw=""
   pick_cert || return
-  ask_port port udp 8443 udp || return
+  ask_port port udp 443 udp || return
   choose oc "混淆方式" "关闭" "Salamander" "Gecko" || oc=1
   case $oc in
     2) otype=salamander ;;
@@ -985,18 +996,23 @@ add_hy2() {
 add_anytls() { add_tls_pw anytls anytls tcp '[]' 1.2; }
 
 add_snell() {
-  local t o v port psk tag ib obfs=""
+  local t o v port psk tag ib obfs="" mode=""
   choose t "协议版本" "版本 5" "版本 6" || return
   case $t in 1) v=5 ;; 2) v=6 ;; esac
   if [ "$v" = 5 ]; then
     choose o "Snell 混淆" "关闭" "HTTP 混淆" || o=1
     [ "$o" = 2 ] && obfs=http
+  else
+    choose o "加密模式" "default（混淆 + AES）" "unshaped（仅 AES）" "unsafe-raw（明文）" || o=1
+    case $o in 1) mode=default ;; 2) mode=unshaped ;; 3) mode=unsafe-raw ;; esac
   fi
-  ask_port port tcp 8388 || return
+  ask_port port tcp 6160 || return
   psk=$(openssl rand -hex 16)
   tag="snell-$port"
-  ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --argjson v "$v" --arg k "$psk" --arg ob "$obfs" \
-    '{type:"snell",tag:$tag,listen_port:$port,version:$v,psk:$k} + (if $ob != "" then {obfs_mode:$ob} else {} end)')
+  ib=$(jq -nc --arg tag "$tag" --argjson port "$port" --argjson v "$v" --arg k "$psk" --arg ob "$obfs" --arg m "$mode" \
+    '{type:"snell",tag:$tag,listen_port:$port,version:$v,psk:$k}
+     + (if $ob != "" then {obfs_mode:$ob} else {} end)
+     + (if $m != "" then {mode:$m} else {} end)')
   commit_inbound "$tag" "$ib" '{}'
 }
 
@@ -1009,11 +1025,11 @@ menu_add() {
 
 # ── 分享链接 ──
 link_of() {
-  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw snell_obfs
+  local tag=$1 host=$2 sfx=${3:-} proto port cred flow net path gsvc sec sni sid pbk ssm ssp psk ver q pin name uh obfs_type obfs_pw snell_obfs snell_mode
   {
     read -r proto; read -r port; read -r cred; read -r flow; read -r net; read -r path; read -r gsvc
     read -r sec; read -r sni; read -r sid; read -r pbk; read -r ssm; read -r ssp; read -r psk; read -r ver
-    read -r obfs_type; read -r obfs_pw; read -r snell_obfs
+    read -r obfs_type; read -r obfs_pw; read -r snell_obfs; read -r snell_mode
   } < <(jq -rs --arg t "$tag" '
     (.[0].inbounds[]|select(.tag==$t)) as $i | (.[1][$t] // {}) as $x
     | $i.users[0] as $u | $i.tls as $s | $i.transport as $r
@@ -1024,7 +1040,7 @@ link_of() {
         ((if $s.reality.enabled == true then $s.server_name else $x.host end) // ""),
         ($s.reality.short_id[0] // ""), ($x.pbk // ""),
         ($i.method // ""), ($i.password // ""), ($i.psk // ""), (($i.version // "")|tostring),
-        ($i.obfs.type // ""), ($i.obfs.password // ""), ($i.obfs_mode // "") ] | .[]' "$CFG" "$META")
+        ($i.obfs.type // ""), ($i.obfs.password // ""), ($i.obfs_mode // ""), ($i.mode // "") ] | .[]' "$CFG" "$META")
   [ -n "$proto" ] || return 1
   name=$(urlenc "$tag$sfx")
   uh=$host; [[ $host == *:* ]] && uh="[$host]"
@@ -1058,6 +1074,8 @@ link_of() {
     snell)
       if [ "$snell_obfs" = http ]; then
         echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver, obfs=http"
+      elif [ -n "$snell_mode" ] && [ "$snell_mode" != default ]; then
+        echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver, mode=$snell_mode"
       else
         echo "$tag$sfx = snell, $host, $port, psk=$psk, version=$ver"
       fi ;;
@@ -1073,7 +1091,7 @@ show_link() {
        elif .type=="shadowsocks" then "Shadowsocks · " + .method
        elif .type=="hysteria2" then "Hysteria2" + (if .obfs.type then " · " + (.obfs.type|ascii_upcase) else "" end)
        elif .type=="anytls" then "AnyTLS"
-       else "Snell · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" else "" end) end),
+       else "Snell · v\(.version)" + (if .obfs_mode=="http" then " · HTTP" elif ((.mode // "default") != "default") then " · " + (.mode|ascii_upcase) else "" end) end),
       "\(.listen_port)/" + (if .type=="hysteria2" then "udp" elif .type=="shadowsocks" then "tcp+udp" else "tcp" end),
       $h
     ] | join("\t")' "$CFG" "$META")
