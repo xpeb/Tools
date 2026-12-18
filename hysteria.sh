@@ -90,16 +90,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i + 1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 pause() {
   local _
@@ -128,7 +128,7 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "请以 root 身份运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
@@ -166,7 +166,7 @@ deps() {
   for c in curl jq openssl sha256sum; do command -v "$c" >/dev/null 2>&1 || need=1; done
   [ $need = 0 ] && return 0
   dim "安装依赖…"
-  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败：${pk[*]}"; exit 1; }
 }
 
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
@@ -372,7 +372,7 @@ cert_end() {
 tls_label() { case $1 in self) echo 自签证书 ;; import) echo 导入证书 ;; acme) echo ACME 自动 ;; *) echo "$1" ;; esac; }
 listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈" ;; esac; }
 obfs_label() { case $1 in salamander) echo Salamander ;; gecko) echo Gecko ;; *) echo "关闭" ;; esac; }
-masq_label() { case $1 in proxy) echo "反向代理" ;; string) echo "固定文本" ;; file) echo "静态目录" ;; *) echo "关闭 (404)" ;; esac; }
+masq_label() { case $1 in proxy) echo "反向代理" ;; string) echo "固定文本" ;; file) echo "静态目录" ;; *) echo "关闭（404）" ;; esac; }
 
 render_config() {
   local mf=$1 out=$2 mode port listen tls_mode cert key cert_host pw up down ot op mt mv mrh email disable_udp
@@ -524,7 +524,7 @@ show_link() {
     uh=$h; [[ $h == *:* ]] && uh="[$h]"
     say "hysteria2://$(urlenc "$pw")@$uh:$port/?$q#$(urlenc "$name$sfx")"
   done
-  inf "请放行 UDP 端口 $port"
+  inf "请确保防火墙已放行 UDP $port"
 }
 
 # ── 内核安装/更新 ──
@@ -556,7 +556,7 @@ core_install() {
   asset=$(asset_name) || { err "不支持的架构"; return 1; }
   url="https://github.com/HyNetworks/hysteria/releases/download/app%2Fv$ver/$asset"
   tmp=$(mktemp -d)
-  dim "下载 Hysteria v$ver ($asset)…"
+  dim "下载 Hysteria v$ver（$asset）…"
   if ! curl -fsSL -m180 -o "$tmp/hysteria" "$url" 2>/dev/null; then
     rm -rf "$tmp"; err "下载失败"; return 1
   fi
@@ -580,7 +580,7 @@ ask_new_pass() {
   local _v=$1 _def _p
   _def=$(gen_pass)
   while :; do
-    ask _p "密码${D}(回车随机，0=返回)${N}" "$_def"
+    ask _p "密码${D}（回车随机，0=返回）${N}" "$_def"
     [ "$_p" = 0 ] && return 1
     [ -n "$_p" ] || continue
     printf -v "$_v" '%s' "$_p"; return 0
@@ -613,15 +613,15 @@ menu_basic() {
     sel c
     case $c in
       1)
-        ask np "端口${D}(1-65535，当前 $(meta_get listen_port)，0=返回)${N}" "$(meta_get listen_port)"
+        ask np "端口${D}（1-65535，当前 $(meta_get listen_port)，0=返回）${N}" "$(meta_get listen_port)"
         [ "$np" = 0 ] && continue
         is_q "$np" && continue
         if ! [[ $np =~ ^[0-9]{1,5}$ ]] || [ "$((10#$np))" -lt 1 ] || [ "$((10#$np))" -gt 65535 ]; then
-          bad "端口 1-65535"; continue
+          bad "端口需为 1-65535"; continue
         fi
         np=$((10#$np))
         new=$(jq --arg p "$np" '.listen_port=$p' "$META")
-        apply_meta "$new" && ok "监听端口: $np/udp"
+        apply_meta "$new" && ok "监听端口：$np/udp"
         ;;
       2)
         ask_new_pass np || continue
@@ -630,23 +630,23 @@ menu_basic() {
         ;;
       3)
         up=$(meta_get bandwidth_up); down=$(meta_get bandwidth_down)
-        ask up "上行带宽${D}(如 100 mbps，- 清除)${N}" "$up"
+        ask up "上行带宽${D}（如 100 mbps，- 清除）${N}" "$up"
         is_q "$up" && continue
-        ask down "下行带宽${D}(- 清除)${N}" "$down"
+        ask down "下行带宽${D}（- 清除）${N}" "$down"
         is_q "$down" && continue
         [ "$up" = "-" ] && up=""
         [ "$down" = "-" ] && down=""
         if [ -n "$up" ] && ! validate_bw "$up"; then bad "上行带宽格式无效"; continue; fi
         if [ -n "$down" ] && ! validate_bw "$down"; then bad "下行带宽格式无效"; continue; fi
         new=$(jq --arg u "$up" --arg d "$down" '.bandwidth_up=$u | .bandwidth_down=$d' "$META")
-        apply_meta "$new" && ok "带宽限制: $(bw_label)"
+        apply_meta "$new" && ok "带宽限制：$(bw_label)"
         ;;
       4)
         new=$(jq '.disable_udp = (.disable_udp != true)' "$META")
-        apply_meta "$new" && ok "UDP 转发: $([ "$(meta_get disable_udp)" = true ] && echo 关闭 || echo 开启)"
+        apply_meta "$new" && ok "UDP 转发：$([ "$(meta_get disable_udp)" = true ] && echo 关闭 || echo 开启)"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -657,17 +657,17 @@ menu_add() {
   screen "新增入站"
   if has_inbound; then
     oldport=$(meta_get listen_port)
-    yn "已存在入站，重新创建将覆盖当前配置（旧链接失效）?" n || return
+    yn "已存在入站，重新创建将覆盖当前配置（旧链接失效），继续？" n || return
   fi
   choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
   mode=${lm[$((t - 1))]}
-  if [ "$mode" = v6 ] && ! has_v6_global; then err "未启用全局 IPv6"; return; fi
-  if [ "$mode" = dual ] && ! has_v6_global; then inf "未检测到公网 IPv6，仅监听 IPv4"; mode=v4; fi
+  if [ "$mode" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
+  if [ "$mode" = dual ] && ! has_v6_global; then inf "未检测到公网 IPv6，已改为仅监听 IPv4"; mode=v4; fi
   while :; do
-    ask port "监听端口${D}(UDP，1-65535，0=返回)${N}" "443"
+    ask port "监听端口${D}（UDP，1-65535，0=返回）${N}" "443"
     [ "$port" = 0 ] && return
     if ! [[ $port =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     port=$((10#$port))
     if [ "$port" != "$oldport" ] && port_in_use "$port" udp; then bad "UDP $port 已占用"; continue; fi
@@ -675,13 +675,13 @@ menu_add() {
   done
   def_pw=$(gen_pass)
   while :; do
-    ask pw "认证密码${D}(回车随机，0=返回)${N}" "$def_pw"
+    ask pw "认证密码${D}（回车随机，0=返回）${N}" "$def_pw"
     [ "$pw" = 0 ] && return
     [ -n "$pw" ] || continue
     break
   done
   while :; do
-    ask d "自签证书域名 / SNI${D}(0=返回)${N}" "bing.com"
+    ask d "自签证书域名 / SNI${D}（0=返回）${N}" "bing.com"
     [ "$d" = 0 ] && return
     valid_domain "$d" || { bad "需有效域名"; continue; }
     break
@@ -712,7 +712,7 @@ menu_tls() {
   while :; do
     screen "TLS 证书"
     row "模式" "$(tls_label "$(meta_get tls_mode)")"
-    row "证书主机(SNI)" "$(meta_get cert_host)"
+    row "证书主机（SNI）" "$(meta_get cert_host)"
     if [ "$(meta_get tls_mode)" = acme ]; then
       row "ACME 域名" "$(jq -r '.acme_domains|join(", ")' "$META" 2>/dev/null)"
       row "ACME 邮箱" "$(meta_get acme_email)"
@@ -729,20 +729,20 @@ menu_tls() {
     sel c
     case $c in
       1)
-        ask d "自签域名${D}(q=返回)${N}" "$(meta_get cert_host)"
+        ask d "自签域名${D}（q=返回）${N}" "$(meta_get cert_host)"
         is_q "$d" && continue
         valid_domain "$d" || { err "需有效域名"; continue; }
-        if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt?" n; then continue; fi
+        if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt？" n; then continue; fi
         if ! cert_self_file "$d"; then err "证书生成失败"; continue; fi
         new=$(jq --arg d "$d" --arg c "$CERTS/$d.crt" --arg k "$CERTS/$d.key" \
           '.tls_mode="self" | .cert_host=$d | .cert_file=$c | .key_file=$k' "$META")
-        apply_meta "$new" && ok "已使用自签证书 ($d)"
+        apply_meta "$new" && ok "已使用自签证书（$d）"
         ;;
       2)
-        ask d "证书域名(SNI)${D}(q=返回)${N}" "$(meta_get cert_host)"
+        ask d "证书域名（SNI）${D}（q=返回）${N}" "$(meta_get cert_host)"
         is_q "$d" && continue
         valid_domain "$d" || { err "需有效域名"; continue; }
-        ask cert "证书路径${D}(fullchain)${N}" ""
+        ask cert "证书路径${D}（fullchain）${N}" ""
         ask k "私钥路径${N}" ""
         [ -f "$cert" ] && [ -f "$k" ] || { err "文件不存在"; continue; }
         openssl x509 -in "$cert" -noout 2>/dev/null || { err "证书格式无效"; continue; }
@@ -757,13 +757,13 @@ menu_tls() {
         fix_perms
         new=$(jq --arg d "$d" --arg c "$CERTS/$d.crt" --arg k "$CERTS/$d.key" \
           '.tls_mode="import" | .cert_host=$d | .cert_file=$c | .key_file=$k' "$META")
-        apply_meta "$new" && ok "已导入证书 ($d)"
+        apply_meta "$new" && ok "已导入证书（$d）"
         ;;
       3)
-        ask d "ACME 域名${D}(需解析到本机，q=返回)${N}" "$(meta_get cert_host)"
+        ask d "ACME 域名${D}（需解析到本机，q=返回）${N}" "$(meta_get cert_host)"
         is_q "$d" && continue
         valid_domain "$d" || { err "需有效域名"; continue; }
-        ask email "ACME 邮箱${D}(q=返回)${N}" "$(meta_get acme_email)"
+        ask email "ACME 邮箱${D}（q=返回）${N}" "$(meta_get acme_email)"
         is_q "$email" && continue
         [[ $email =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || { err "邮箱格式无效"; continue; }
         mkdir -p "$ACME_DIR"
@@ -771,12 +771,12 @@ menu_tls() {
         new=$(jq --arg d "$d" --arg e "$email" \
           '.tls_mode="acme" | .cert_host=$d | .acme_domains=[$d] | .acme_email=$e' "$META")
         if apply_meta "$new"; then
-          ok "已启用 ACME 自动签发 ($d)"
+          ok "已启用 ACME 自动签发（$d）"
           warn "需域名解析到本机且 HTTP 80 端口可用"
         fi
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -792,16 +792,16 @@ menu_masq() {
     else
       row "内容" "$(meta_get masquerade_value)"
     fi
-    item 1 "反向代理 (proxy)"
-    item 2 "固定文本 (string)"
-    item 3 "静态目录 (file)"
-    item 4 "关闭伪装 (404)"
+    item 1 "反向代理（proxy）"
+    item 2 "固定文本（string）"
+    item 3 "静态目录（file）"
+    item 4 "关闭伪装（404）"
     sel c
     case $c in
       1)
         cur=$(meta_get masquerade_value)
         [ "$(meta_get masquerade_type)" = proxy ] || cur="https://news.ycombinator.com/"
-        ask v "代理 URL${D}(q=返回)${N}" "$cur"
+        ask v "代理 URL${D}（q=返回）${N}" "$cur"
         is_q "$v" && continue
         [[ $v =~ ^https?://[^[:space:]]+$ ]] || { err "URL 格式无效"; continue; }
         new=$(jq --arg v "$v" '.masquerade_type="proxy" | .masquerade_value=$v | .masquerade_rewrite_host=true' "$META")
@@ -810,7 +810,7 @@ menu_masq() {
       2)
         cur=$(meta_get masquerade_value)
         [ "$(meta_get masquerade_type)" = string ] || cur="hello"
-        ask v "返回文本${D}(q=返回)${N}" "$cur"
+        ask v "返回文本${D}（q=返回）${N}" "$cur"
         is_q "$v" && continue
         [ -n "$v" ] || { err "文本不能为空"; continue; }
         new=$(jq --arg v "$v" '.masquerade_type="string" | .masquerade_value=$v' "$META")
@@ -819,7 +819,7 @@ menu_masq() {
       3)
         cur=$(meta_get masquerade_value)
         [ "$(meta_get masquerade_type)" = file ] || cur="/var/www"
-        ask v "静态目录${D}(q=返回)${N}" "$cur"
+        ask v "静态目录${D}（q=返回）${N}" "$cur"
         is_q "$v" && continue
         [ -d "$v" ] || { err "目录不存在"; continue; }
         new=$(jq --arg v "$v" '.masquerade_type="file" | .masquerade_value=$v' "$META")
@@ -830,7 +830,7 @@ menu_masq() {
         apply_meta "$new" && ok "已关闭伪装"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -855,14 +855,14 @@ menu_obfs() {
       2|3)
         if [ "$c" = 2 ]; then ot=salamander; else ot=gecko; fi
         def=$(meta_get obfs_password); [ -n "$def" ] || def=$(gen_pass)
-        ask op "混淆密码${D}(回车随机/保持，q=返回)${N}" "$def"
+        ask op "混淆密码${D}（回车随机/保持，q=返回）${N}" "$def"
         is_q "$op" && continue
         [ -n "$op" ] || { err "密码不能为空"; continue; }
         new=$(jq --arg t "$ot" --arg p "$op" '.obfs_type=$t | .obfs_password=$p' "$META")
         apply_meta "$new" && ok "已启用 $(obfs_label "$ot") 混淆"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -877,41 +877,41 @@ menu_net() {
     row "分享主机" "${old:-自动}"
     row "节点名称" "$(meta_get tag)"
     item 1 "监听模式"
-    item 2 "分享主机 (域名/IP)"
+    item 2 "分享主机（域名/IP）"
     item 3 "节点名称"
     sel c
     case $c in
       1)
         choose t "监听模式" "双栈" "仅 IPv4" "仅 IPv6" || continue
         mode=${LM[$((t - 1))]}
-        if [ "$mode" = v6 ] && ! has_v6_global; then err "未启用全局 IPv6"; continue; fi
+        if [ "$mode" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; continue; fi
         new=$(jq --arg m "$mode" '.listen_mode=$m' "$META")
-        apply_meta "$new" && ok "监听模式: $(listen_label "$mode")"
+        apply_meta "$new" && ok "监听模式：$(listen_label "$mode")"
         ;;
       2)
-        ask h "分享主机${D}(- 自动，q=返回)${N}" "$old"
+        ask h "分享主机${D}（- 自动，q=返回）${N}" "$old"
         is_q "$h" && continue
         [ "$h" = "$old" ] && continue
         if [ -z "$h" ] || [ "$h" = "-" ]; then
           new=$(jq 'del(.share_host)' "$META")
-          apply_meta "$new" && ok "分享主机: 自动"
+          apply_meta "$new" && ok "分享主机：自动"
         elif valid_host "$h"; then
           new=$(jq --arg h "$h" '.share_host=$h' "$META")
-          apply_meta "$new" && ok "分享主机: $h"
+          apply_meta "$new" && ok "分享主机：$h"
         else
           err "主机名无效"
         fi
         ;;
       3)
-        ask h "节点名称${D}(q=返回)${N}" "$(meta_get tag)"
+        ask h "节点名称${D}（q=返回）${N}" "$(meta_get tag)"
         is_q "$h" && continue
         [ -n "$h" ] || { err "名称不能为空"; continue; }
         if [[ $h =~ [[:space:]] ]]; then err "名称不能包含空白"; continue; fi
         new=$(jq --arg h "$h" '.tag=$h' "$META")
-        apply_meta "$new" && ok "节点名称: $h"
+        apply_meta "$new" && ok "节点名称：$h"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -933,7 +933,7 @@ menu_svc() {
       3) reload ;;
       4) logs_live ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -943,7 +943,7 @@ menu_update() {
   screen "更新内核"
   ver=$(latest_ver) || { err "获取版本失败"; return 1; }
   refresh_ver
-  if [ "$VER" = "$ver" ]; then ok "已是最新 v$VER"; return 0; fi
+  if [ "$VER" = "$ver" ]; then ok "已是最新版本 v$VER"; return 0; fi
   dim "v${VER:-?} → v$ver"
   core_install "$ver" || return 1
   svc_write
@@ -954,7 +954,7 @@ menu_update() {
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
-  yn "确认卸载全部数据?" n || return
+  yn "确认卸载全部数据？" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -987,10 +987,10 @@ menu_uninstall() {
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   for p in "/etc/systemd/system/$SVC.service" "/etc/init.d/$SVC" "$DIR" "/run/$SVC.pid" "$LOG_FILE"; do
-    [ -e "$p" ] && { warn "残留: $p"; left=1; }
+    [ -e "$p" ] && { warn "残留：$p"; left=1; }
   done
-  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户: $USR"; left=1; fi
-  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组: $USR"; left=1; fi
+  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户：$USR"; left=1; fi
+  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组：$USR"; left=1; fi
   if [ $rmnft = 1 ] && nft_present; then warn "残留 nftables"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; else err "有残留，请检查"; fi
   exit 0
@@ -1135,10 +1135,10 @@ relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "中转端口${D}($lbl，0=返回)${N}" "$d"
+    ask p "中转端口${D}（$lbl，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$kind" != udp ] && port_in_use "$p" tcp; then bad "TCP $p 已占用"; continue; fi
@@ -1299,16 +1299,16 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   relay_ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP${D}(0=返回)${N}" ""
+    ask dip "目标 IP${D}（0=返回）${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
-    bad "IPv4 无效"
+    bad "IPv4 地址无效"
   done
   while :; do
-    ask dp "目标端口${D}(0=返回)${N}" ""
+    ask dp "目标端口${D}（0=返回）${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
-    bad "端口 1-65535"
+    bad "端口需为 1-65535"
   done
   dp=$((10#$dp))
   printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
@@ -1316,7 +1316,7 @@ relay_add() {
     sed -i '$d' "$RELAY_CONF"
     return 1
   fi
-  ok "已添加: $lp/$kind → $dip:$dp"
+  ok "已添加：$lp/$kind → $dip:$dp"
 }
 
 relay_del() {
@@ -1329,7 +1329,7 @@ relay_del() {
     done < "$RELAY_CONF"
   fi
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号${D}(0=返回)${N}" 0
+  ask c "删除序号${D}（0=返回）${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1346,7 +1346,7 @@ relay_del() {
 }
 
 relay_clear() {
-  yn "确认清除全部中转规则?" n || return
+  yn "确认清除全部中转规则？" n || return
   : > "$RELAY_CONF"
   nft_apply
   ok "已清除"
@@ -1355,7 +1355,7 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除防护与中转规则" n || return
+  yn "确认卸载 nftables？将清除防护与中转规则" n || return
   rm -f "$GUARD_MARK"
   : > "$RELAY_CONF"
   nft_svc_remove
@@ -1395,7 +1395,7 @@ menu_relay() {
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1415,7 +1415,7 @@ menu_guard() {
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
       2) menu_relay ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1450,16 +1450,16 @@ cn_fetch() {
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="无判定字段(HTTP $http)"
+    CN_REASON="无判定字段（HTTP $http）"
   done
   CN_CODE=
   return 1
 }
 
 cn_row() {
-  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
-  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
-  else ok "$1: 正常 · $2"; fi
+  if [ -z "$2" ]; then warn "$1：获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1：送中 · CN"
+  else ok "$1：正常 · $2"; fi
 }
 
 menu_check() {
@@ -1467,7 +1467,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
@@ -1509,7 +1509,7 @@ menu_main() {
         5) menu_guard ;;
         6) menu_uninstall ;;
         0) exit 0 ;;
-        *) err "无效" ;;
+        *) err "无效选择" ;;
       esac
       continue
     fi
@@ -1538,7 +1538,7 @@ menu_main() {
       10) menu_guard ;;
       11) menu_uninstall ;;
       0) exit 0 ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1546,12 +1546,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请在终端中运行: bash hysteria.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行：bash hysteria.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未安装 Hysteria，是否安装?" y || exit 0
+    yn "未安装 Hysteria，是否安装？" y || exit 0
   fi
   deps
   ensure_user

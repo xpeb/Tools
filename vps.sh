@@ -56,16 +56,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i + 1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 pause() {
   local _
@@ -185,11 +185,11 @@ cleanup_runtime() {
 }
 
 if [ "$EUID" -ne 0 ]; then
-  err "请使用 root 用户运行此脚本。"
+  err "请以 root 身份运行此脚本。"
   exit 1
 fi
 if [ ! -t 0 ]; then
-  err "请勿通过管道直接执行，请使用 bash <(curl -fsSL ...) 运行。"
+  err "请勿通过管道直接执行，请先下载脚本后使用 bash 运行。"
   exit 1
 fi
 HOME=/root
@@ -365,12 +365,12 @@ apt_remove_transaction() {
 
 pkg_install() {
   case "$PKG_MGR" in
-    apt) apt_install_transaction "安装软件包: $*" "$@" ;;
+    apt) apt_install_transaction "安装软件包：$*" "$@" ;;
     apk)
       if [ "${PKG_INDEX_REFRESHED:-0}" -eq 1 ]; then
-        run_with_progress "安装软件包: $*" apk add "$@"
+        run_with_progress "安装软件包：$*" apk add "$@"
       else
-        run_with_progress "安装软件包: $*" apk add --no-cache "$@"
+        run_with_progress "安装软件包：$*" apk add --no-cache "$@"
       fi
       local rc=$?
       package_index_invalidate
@@ -384,9 +384,9 @@ pkg_install() {
 }
 pkg_remove() {
   case "$PKG_MGR" in
-    apt) apt_remove_transaction "卸载软件包: $*" "$@" ;;
+    apt) apt_remove_transaction "卸载软件包：$*" "$@" ;;
     apk)
-      run_with_progress "卸载软件包: $*" apk del "$@"
+      run_with_progress "卸载软件包：$*" apk del "$@"
       local rc=$?
       package_index_invalidate
       return "$rc"
@@ -418,13 +418,13 @@ pkg_is_installed() {
 pkg_reinstall() {
   case "$PKG_MGR" in
     apt)
-      run_with_progress "重新安装软件包: $*" env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y -qq "$@"
+      run_with_progress "重新安装软件包：$*" env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y -qq "$@"
       local rc=$?
       package_index_invalidate
       return "$rc"
       ;;
     apk)
-      run_with_progress "重新安装软件包: $*" apk fix "$@"
+      run_with_progress "重新安装软件包：$*" apk fix "$@"
       local rc=$?
       package_index_invalidate
       return "$rc"
@@ -823,15 +823,15 @@ ssh_config_apply() {
 }
 
 restart_sshd() {
-  ok "正在检测 SSH 配置文件语法..."
+  ok "正在检查 SSH 配置语法…"
   if command -v sshd &>/dev/null; then
     if ! sshd -t; then
-      err "SSH 配置文件测试失败！检测到语法错误，已取消重启以防止断连锁死！"
+      err "SSH 配置语法检查失败，已取消重启以避免断开连接"
       return 1
     fi
   fi
 
-  ok "正在重启 SSH 服务..."
+  ok "正在重启 SSH 服务…"
   local restart_ok=1
   if [ "$INIT_SYS" = "systemd" ]; then
     systemctl daemon-reload &>/dev/null || true
@@ -855,19 +855,19 @@ restart_sshd() {
         restart_ok=0
       fi
     else
-      err "未找到 ssh.service 或 sshd.service！"
+      err "未找到 ssh.service 或 sshd.service"
     fi
   elif [ "$INIT_SYS" = "openrc" ]; then
     svc_restart sshd && restart_ok=0
   else
-    err "不支持的服务管理器: $INIT_SYS"
+    err "不支持的服务管理器：$INIT_SYS"
   fi
 
   if [ "$restart_ok" -eq 0 ]; then
-    ok "SSH 服务重启成功！"
+    ok "SSH 服务重启成功"
     return 0
   else
-    err "SSH 服务重启失败，请检查配置文件！"
+    err "SSH 服务重启失败，请检查配置文件"
     return 1
   fi
 }
@@ -883,7 +883,7 @@ check_dependencies() {
     fi
   fi
   if [ "${#pkgs[@]}" -gt 0 ]; then
-    warn "需要安装依赖: ${pkgs[*]}"
+    warn "需要安装以下依赖：${pkgs[*]}"
     read -rp "${C}›${N} 现在安装这些依赖吗？[Y/n]: " install_confirm
     if [[ -n "$install_confirm" && ! "$install_confirm" =~ ^[Yy]$ ]]; then
       err "未安装依赖，退出管理工具。"
@@ -1039,7 +1039,7 @@ append_key_with_meta() {
       err "无法写入 authorized_keys。"
       return 1
     fi
-    ok "已成功追加公钥 (${source_tag})"
+    ok "已追加公钥（${source_tag}）"
     added=$((added + 1))
   done <<<"$pub_content"
   if ! chmod 600 "$auth_file"; then
@@ -1195,7 +1195,7 @@ wait_f2b_ready() {
 }
 
 restart_f2b() {
-  ok "正在重载 Fail2Ban 配置..."
+  ok "正在重载 Fail2Ban 配置…"
   if command -v fail2ban-client &>/dev/null && ! fail2ban-client -t >/dev/null 2>&1; then
     err "Fail2Ban 配置测试失败。"
     return 1
@@ -1205,14 +1205,14 @@ restart_f2b() {
     return 1
   fi
   if wait_f2b_ready; then
-    ok "成功！配置已加载。"
+    ok "配置已加载。"
     return 0
   fi
   err "Fail2Ban 重启超时或失败。"
   if [ "$INIT_SYS" = "systemd" ]; then
-    warn "请手动运行 journalctl -u fail2ban -n 50 排查错误"
+    warn "请运行 journalctl -u fail2ban -n 50 查看日志排查"
   else
-    warn "请手动检查 ${LOG_FILE} 排查错误"
+    warn "请检查 ${LOG_FILE} 排查"
   fi
   return 1
 }
@@ -1223,7 +1223,7 @@ get_fail2ban_status() {
   if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
     local count
     count=$(fail2ban-client status "$TARGET_JAIL" 2>/dev/null | grep -i "Currently banned" | awk '{print $NF}')
-    printf "%b\n" "${G}防护中 (已封禁${count:-0} IP)${N}"
+    printf "%b\n" "${G}防护中（已封禁 ${count:-0} 个 IP）${N}"
   elif command -v fail2ban-client >/dev/null 2>&1; then
     printf "%b\n" "${Y}已安装 / 已停止${N}"
   else
@@ -1382,7 +1382,7 @@ check_f2b_install() {
       return 1
     }
 
-    ok "正在安装 Fail2Ban 及相关依赖..."
+    ok "正在安装 Fail2Ban 及相关依赖…"
     local -a f2b_pkgs
     mapfile -t f2b_pkgs < <(f2b_packages)
 
@@ -1431,7 +1431,7 @@ check_f2b_install() {
     fi
 
     if wait_f2b_ready; then
-      ok "Fail2Ban 安装并启动完成！"
+      ok "Fail2Ban 安装并启动完成"
     else
       warn "Fail2Ban 已安装，但服务尚未就绪，请稍后手动检查。"
     fi
@@ -1440,13 +1440,13 @@ check_f2b_install() {
   fi
 
   if [ ! -d "/etc/fail2ban" ]; then
-    err "Fail2Ban 处于残缺状态：命令存在但 /etc/fail2ban 目录缺失"
+    err "Fail2Ban 安装不完整：命令存在，但缺少 /etc/fail2ban 目录"
     screen "Fail2Ban 修复"
     dim "可能是之前的卸载操作没有清理干净"
     choose f2b_fix_opt "请选择操作" "重新安装修复" "强制卸载残留" || return 1
     case "$f2b_fix_opt" in
       1)
-        ok "正在重新安装 Fail2Ban..."
+        ok "正在重新安装 Fail2Ban…"
         local -a f2b_pkgs
         mapfile -t f2b_pkgs < <(f2b_packages)
         if ! pkg_reinstall "${f2b_pkgs[@]}"; then
@@ -1454,7 +1454,7 @@ check_f2b_install() {
           return 1
         fi
         if [ -d "/etc/fail2ban" ]; then
-          ok "修复成功！"
+          ok "修复成功"
           sleep 1
         else
           err "修复失败，请手动处理：dpkg -l | grep fail2ban"
@@ -1463,14 +1463,14 @@ check_f2b_install() {
         fi
         ;;
       2)
-        warn "正在强制卸载 Fail2Ban..."
+        warn "正在强制卸载 Fail2Ban…"
         svc_stop fail2ban 2>/dev/null
         svc_disable fail2ban 2>/dev/null
         pkg_remove fail2ban
         hash -r 2>/dev/null
         if command -v fail2ban-client &>/dev/null; then
           if [ "$PKG_MGR" = "apt" ]; then
-            warn "检测到残留，尝试 dpkg 强制清除..."
+            warn "检测到残留，尝试使用 dpkg 强制清除…"
             dpkg --purge --force-all fail2ban 2>/dev/null || true
           fi
           remove_fail2ban_fallback_files
@@ -1478,7 +1478,7 @@ check_f2b_install() {
         fi
         rm -rf /etc/fail2ban
         remove_fail2ban_fallback_files
-        ok "Fail2Ban 已强制卸载。"
+        ok "Fail2Ban 已卸载。"
         sleep 1
         return 1
         ;;
@@ -1489,7 +1489,7 @@ check_f2b_install() {
   fi
 
   if [ "$PKG_MGR" = "apt" ] && [ "$INIT_SYS" = "systemd" ] && ! pkg_is_installed python3-systemd; then
-    warn "检测到 systemd 环境缺少 python3-systemd，正在补装..."
+    warn "检测到 systemd 环境缺少 python3-systemd，正在补装…"
     if ! pkg_install python3-systemd; then
       err "python3-systemd 安装失败，systemd 后端可能无法工作。"
       return 1
@@ -1603,18 +1603,18 @@ check_f2b_install() {
     if fail2ban-client ping >/dev/null 2>&1; then
       restart_f2b || f2b_apply_ok=0
     else
-      ok "检测到配置变更，正在启动 Fail2Ban..."
+      ok "检测到配置变更，正在启动 Fail2Ban…"
       if svc_start fail2ban && wait_f2b_ready; then
         ok "Fail2Ban 已启动并加载新配置。"
       else
         err "Fail2Ban 启动超时或失败。"
-        if [ "$INIT_SYS" = "systemd" ]; then warn "请手动运行 journalctl -u fail2ban -n 50 排查错误"; else warn "请手动检查 ${LOG_FILE} 排查错误"; fi
+        if [ "$INIT_SYS" = "systemd" ]; then warn "请运行 journalctl -u fail2ban -n 50 查看日志排查"; else warn "请检查 ${LOG_FILE} 排查"; fi
         f2b_apply_ok=0
       fi
     fi
   else
     if ! fail2ban-client ping >/dev/null 2>&1; then
-      warn "Fail2Ban 服务未运行，正在尝试启动..."
+      warn "Fail2Ban 服务未运行，正在尝试启动…"
       svc_start fail2ban
       if wait_f2b_ready; then
         ok "Fail2Ban 已启动。"
@@ -1652,10 +1652,10 @@ remove_fail2ban_fallback_files() {
 
 uninstall_f2b() {
   local confirm="" del_conf=""
-  warn "即将卸载 Fail2Ban 及其配置！"
+  warn "即将卸载 Fail2Ban 及其配置"
   read -rp "${C}›${N} 确认卸载吗？[y/N]: " confirm
   [[ ! "$confirm" =~ ^[Yy]$ ]] && {
-    ok "已取消卸载。"
+    ok "已取消卸载"
     sleep 1
     return 1
   }
@@ -1665,7 +1665,7 @@ uninstall_f2b() {
   # 清 bash 命令缓存：否则 command -v 仍返回已删除的旧路径，
   hash -r 2>/dev/null
   if [ "$PKG_MGR" = "apt" ] && { command -v fail2ban-client &>/dev/null || dpkg-query -W fail2ban >/dev/null 2>&1; }; then
-    warn "检测到 Fail2Ban 残留，尝试 dpkg 强制清除..."
+    warn "检测到 Fail2Ban 残留，尝试使用 dpkg 强制清除…"
     dpkg --purge --force-all fail2ban 2>/dev/null || true
   fi
   remove_fail2ban_fallback_files
@@ -1675,7 +1675,7 @@ uninstall_f2b() {
     rm -rf /etc/fail2ban
     ok "已删除 /etc/fail2ban"
   }
-  ok "Fail2Ban 卸载完成。"
+  ok "Fail2Ban 卸载完成"
   sleep 1
   return 0
 }
@@ -1686,9 +1686,9 @@ change_f2b_param() {
   current=$(get_f2b_conf "$key")
   screen "Fail2Ban · ${name}"
   row "当前值" "${G}$(fmt_f2b_unit "$current" "$type")${N}"
-  [ "$type" == "time" ] && dim "(支持后缀: s=秒, m=分, h=小时, d=天)"
+  [ "$type" == "time" ] && dim "（支持后缀：s=秒，m=分，h=小时，d=天）"
   while true; do
-    read -rp "${C}›${N} 请输入新值 (留空/q 取消): " new_val || return
+    read -rp "${C}›${N} 请输入新值（留空/q 取消）： " new_val || return
     is_q "$new_val" && return
     [ -z "$new_val" ] && return
     if [ "$type" == "time" ] && validate_time "$new_val"; then break; fi
@@ -1736,7 +1736,7 @@ toggle_f2b_service() {
       svc_enable fail2ban
       svc_start fail2ban
       if wait_f2b_ready; then
-        ok "服务已成功启动。"
+        ok "服务已启动。"
         sleep 1
         return
       fi
@@ -1758,7 +1758,7 @@ unban_f2b_ip() {
   [ -z "$banned_list" ] && banned_list="无"
   row "当前封禁" "${Y}${banned_list}${N}"
   while true; do
-    read -rp "${C}›${N} 输入要解封的 IP (留空/q 取消): " target_ip || return 1
+    read -rp "${C}›${N} 输入要解封的 IP（留空/q 取消）： " target_ip || return 1
     [ -z "$target_ip" ] && return
     is_q "$target_ip" && return
     if validate_ip_or_cidr "$target_ip"; then
@@ -1768,9 +1768,9 @@ unban_f2b_ip() {
     transient_error "IP 或 CIDR 格式不正确，请重试。"
   done
   if fail2ban-client set "$TARGET_JAIL" unbanip "$target_ip"; then
-    ok "解封成功: $target_ip"
+    ok "已解封：$target_ip"
   else
-    err "操作失败。"
+    err "解封失败。"
   fi
   sleep 1
 }
@@ -1837,7 +1837,7 @@ add_f2b_whitelist() {
   row "当前白名单" "${Y}${current_list:-继承全局或无}${N}"
   current_ip=$(echo "${SSH_CLIENT:-}" | awk '{print $1}')
   while true; do
-    read -rp "${C}›${N} 输入放行 IP (回车=当前IP，-IP=移除，q=取消): " input_ip || return
+    read -rp "${C}›${N} 输入放行 IP（回车=当前 IP，-IP=移除，q=取消）： " input_ip || return
     is_q "$input_ip" && return
     if [[ "$input_ip" == -* ]]; then
       op="del"
@@ -1912,7 +1912,7 @@ view_f2b_logs() {
   elif [ "$OS_ID" = "alpine" ] && [ -f /var/log/messages ]; then
     out=$(grep -E 'fail2ban\.' /var/log/messages 2>/dev/null | grep -E '(^|[^[:alnum:]_])(Ban|Unban)([^[:alnum:]_]|$)' | tail -n 20)
   else
-    warn "日志文件不存在: $LOG_FILE"
+    warn "日志文件不存在：$LOG_FILE"
   fi
   if [ -z "$out" ]; then
     warn "暂无封禁/解封记录"
@@ -1961,8 +1961,8 @@ menu_f2b_exponential() {
           commit_f2b_config
         fi
         ;;
-      2) change_f2b_param "增长系数 (倍数)" "bantime.factor" "factor" ;;
-      3) change_f2b_param "封禁上限 (时间)" "bantime.maxtime" "time" ;;
+      2) change_f2b_param "增长系数（倍数）" "bantime.factor" "factor" ;;
+      3) change_f2b_param "封禁上限（时间）" "bantime.maxtime" "time" ;;
     esac
   done
 }
@@ -2031,9 +2031,9 @@ show_status() {
   row "系统架构" "${G}${OS_SHORT} ${OS_VER}${N}"
   if [[ "${pubkey_auth,,}" == "yes" ]]; then
     if [ "$key_count" -gt 0 ]; then
-      row "密钥登录" "${G}已启用 (${key_count} 把公钥)${N}"
+      row "密钥登录" "${G}已启用（${key_count} 把公钥）${N}"
     else
-      row "密钥登录" "${Y}已启用 (但无公钥)${N}"
+      row "密钥登录" "${Y}已启用（但无公钥）${N}"
     fi
   else
     row "密钥登录" "${Y}已禁用${N}"
@@ -2045,9 +2045,9 @@ show_status() {
       row "密码登录" "${G}已禁用${N}"
     fi
   elif [[ "${root_login,,}" =~ ^(no|prohibit-password)$ ]]; then
-    row "密码登录" "${Y}已启用 (PermitRootLogin=${root_login}，root 无法密码登录)${N}"
+    row "密码登录" "${Y}已启用（PermitRootLogin=${root_login}，root 无法密码登录）${N}"
   else
-    row "密码登录" "${Y}已启用 (建议配置密钥后禁用)${N}"
+    row "密码登录" "${Y}已启用（建议配置密钥后禁用）${N}"
   fi
   if [[ "${root_login,,}" == "no" ]]; then
     row "Root 登录" "${Y}已禁止${N}"
@@ -2057,7 +2057,7 @@ show_status() {
 }
 
 generate_vps_keypair() {
-  info "准备在 VPS 上生成新的 ED25519 密钥..."
+  info "准备在 VPS 上生成新的 ED25519 密钥…"
   local key_file="${HOME}/.ssh/PrivateKey.pem"
   local pub_file="${HOME}/.ssh/PublicKey.pub"
   local work_dir backup_dir="" overwrite_confirm="" rm_confirm=""
@@ -2137,10 +2137,10 @@ generate_vps_keypair() {
   fi
   rm -rf "$backup_dir"
 
-  ok "密钥生成成功"
-  printf "VPS 私钥路径 : ${C}%s${N}\n" "$key_file"
-  printf "VPS 公钥路径 : ${C}%s${N}\n" "$pub_file"
-  printf "授权目标文件 : 已将公钥写入 ${C}%s/.ssh/authorized_keys${N}\n" "$HOME"
+  ok "密钥生成完成"
+  printf "VPS 私钥路径：${C}%s${N}\n" "$key_file"
+  printf "VPS 公钥路径：${C}%s${N}\n" "$pub_file"
+  printf "授权目标文件：已将公钥写入 ${C}%s/.ssh/authorized_keys${N}\n" "$HOME"
   note "密钥已生成，私钥不会显示在终端。请通过 SFTP 下载并保管：${C}${key_file}${N}"
   printf "${G}${B}公钥（可上传到 GitHub）：${N}\n"
   printf "${G}%s${N}\n" "$pub_content"
@@ -2148,9 +2148,9 @@ generate_vps_keypair() {
   read -rp "${C}›${N} 确认已保存/下载密钥，是否立即删除 VPS 上的暂存密钥文件？[y/N]: " rm_confirm
   if [[ "$rm_confirm" =~ ^[Yy]$ ]]; then
     rm -f "$key_file" "$pub_file"
-    ok "已成功删除 VPS 上的暂存密钥文件。"
+    ok "已删除 VPS 上的暂存密钥文件。"
   else
-    warn "密钥文件仍保留在: ${key_file} 和 ${pub_file} (请务必防范私钥泄露)"
+    warn "密钥文件仍保留在：${key_file} 和 ${pub_file}（请务必防范私钥泄露）"
   fi
 }
 
@@ -2171,7 +2171,7 @@ toggle_pubkey_login() {
     read -rp "${C}›${N} 是否要启用密钥登录？[y/N]: " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
       ssh_config_apply "PubkeyAuthentication=yes" \
-        && ok "密钥登录已成功启用"
+        && ok "密钥登录已启用"
     fi
   else
     warn "禁用密钥登录后，如果密码登录也已禁用，你将无法登录 VPS！"
@@ -2228,9 +2228,9 @@ install_key_menu() {
     key_count=$(count_authorized_keys)
     local key_count_label
     if [ "$key_count" -gt 0 ]; then
-      key_count_label=" (${G}${key_count} 把公钥${N})"
+      key_count_label="（${G}${key_count} 把公钥${N}）"
     else
-      key_count_label=" (${Y}无公钥${N})"
+      key_count_label="（${Y}无公钥${N}）"
     fi
 
     local pubkey_status root_login
@@ -2268,7 +2268,7 @@ install_key_menu() {
         note "使用前提：需先将本地公钥上传至 GitHub: ${C}https://github.com/settings/keys${N}"
         local gh_user=""
         while true; do
-          read -rp "${C}›${N} 请输入您的 GitHub 用户名 (q=取消): " gh_user || {
+          read -rp "${C}›${N} 请输入您的 GitHub 用户名（q=取消）： " gh_user || {
             gh_user=""
             break
           }
@@ -2288,7 +2288,7 @@ install_key_menu() {
           sleep 1
           continue
         fi
-        ok "正在从 GitHub 拉取公钥..."
+        ok "正在从 GitHub 拉取公钥…"
         local pub_key="" curl_rc=0
         pub_key=$(curl --fail --silent --show-error --location \
           --connect-timeout 5 --max-time 20 --max-filesize 1048576 \
@@ -2302,7 +2302,7 @@ install_key_menu() {
         fi
         if [ -z "$pub_key" ] || [[ "$pub_key" == "Not Found" ]]; then
           err "该 GitHub 账号尚未配置任何公钥。"
-          read -rp "${C}›${N} 是否要在 VPS 上全新生成密钥 (选项 2)？[y/N]: " switch_opt2
+          read -rp "${C}›${N} 是否要在 VPS 上全新生成密钥（选项 2）？[y/N]: " switch_opt2
           if [[ "$switch_opt2" =~ ^[Yy]$ ]]; then
             if generate_vps_keypair; then
               test_hint="请将已保存的私钥导入本地 SSH 客户端，新建终端测试连接。"
@@ -2348,7 +2348,7 @@ install_key_menu() {
       3)
         local key_url=""
         while true; do
-          read -rp "${C}›${N} 请输入公钥 URL (q=取消): " key_url || {
+          read -rp "${C}›${N} 请输入公钥 URL（q=取消）： " key_url || {
             key_url=""
             break
           }
@@ -2497,7 +2497,7 @@ manage_keys_menu() {
         else
           commit_authorized_keys
           chmod 600 "$auth_file"
-          ok "已清空所有公钥！"
+          ok "已清空所有公钥"
         fi
         sleep 1
         continue
@@ -2532,7 +2532,7 @@ manage_keys_menu() {
           rm -f "$tmp_auth"
           commit_authorized_keys
           chmod 600 "$auth_file"
-          ok "序号 [${key_action}] 的公钥已成功删除！"
+          ok "已删除序号 [${key_action}] 的公钥"
         fi
         sleep 1
         continue
@@ -2566,9 +2566,9 @@ toggle_password_login() {
             ssh_config_apply "PermitRootLogin=yes"
           fi
         fi
-        ok "已成功启用密码登录"
+        ok "已启用密码登录"
 
-        read -rp "${C}›${N} 是否需要为当前用户 ($(whoami)) 设置新密码？[y/N]: " pwd_confirm
+        read -rp "${C}›${N} 是否需要为当前用户（$(whoami)）设置新密码？[y/N]: " pwd_confirm
         if [[ "$pwd_confirm" =~ ^[Yy]$ ]]; then
           passwd "$(whoami)"
         fi
@@ -2605,7 +2605,7 @@ toggle_password_login() {
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
       local -a pwd_off_opts=("PasswordAuthentication=no" "KbdInteractiveAuthentication=no")
       ssh_config_apply "${pwd_off_opts[@]}" \
-        && ok "密码登录已成功禁用，现在只能通过密钥登录"
+        && ok "密码登录已禁用，现在只能通过密钥登录"
     fi
   fi
   sleep 1
@@ -2719,7 +2719,7 @@ change_ssh_port() {
   fi
   local new_port=""
   while true; do
-    read -rp "${C}›${N} 请输入新的 SSH 端口 (1-65535，q=取消): " new_port || return
+    read -rp "${C}›${N} 请输入新的 SSH 端口（1-65535，q=取消）： " new_port || return
     is_q "$new_port" && {
       ok "已取消端口修改。"
       sleep 1
@@ -2739,7 +2739,7 @@ change_ssh_port() {
     fi
   fi
   if [ "$new_port" != "$current_port" ] && ssh_port_listening "$new_port"; then
-    err "端口 ${new_port} 已被其他进程监听占用，请更换端口。"
+    err "端口 ${new_port} 已被占用，请更换端口。"
     sleep 1
     return 1
   fi
@@ -2756,7 +2756,7 @@ change_ssh_port() {
   fi
 
   if command -v ufw &>/dev/null && LC_ALL=C ufw status 2>/dev/null | grep -qiE '^Status:[[:space:]]+active([[:space:]]|$)'; then
-    ok "正在向 ufw 防火墙放行端口 ${new_port}/tcp..."
+    ok "正在向 ufw 防火墙放行端口 ${new_port}/tcp…"
     if ufw_rule_exists "$new_port"; then
       firewall_rule_existed=1
     fi
@@ -2774,7 +2774,7 @@ change_ssh_port() {
       return 1
     fi
   elif command -v firewall-cmd &>/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-    ok "正在向 firewalld 防火墙放行端口 ${new_port}/tcp..."
+    ok "正在向 firewalld 防火墙放行端口 ${new_port}/tcp…"
     if firewalld_port_exists "$new_port"; then
       firewall_rule_existed=1
     fi
@@ -2860,10 +2860,10 @@ change_ssh_port() {
   selinux_commit_ssh_port
   commit_firewall_rule
   commit_ssh_config
-  ok "SSH 端口已顺利修改为 ${new_port}"
+  ok "SSH 端口已修改为 ${new_port}"
 
   if [ -f "$JAIL_CONF" ] && grep -Eq "^[[:space:]]*\[${TARGET_JAIL}\]" "$JAIL_CONF"; then
-    ok "正在同步更新 Fail2Ban 防护端口..."
+    ok "正在同步更新 Fail2Ban 防护端口…"
     if ! backup_f2b_config; then
       warn "无法备份 Fail2Ban 配置，端口同步已跳过。"
     elif ! set_f2b_conf "port" "$new_port"; then
@@ -2887,7 +2887,7 @@ change_ssh_port() {
   fi
 
   if command -v ss &>/dev/null; then
-    ok "系统实际监听服务端口状态："
+    ok "当前监听端口："
     ss -ltnp 2>/dev/null | grep -E "(:${new_port}[[:space:]]|ssh|sshd)" || true
   fi
   warn "注意：如使用的是云服务器，请务必在安全组中开放 TCP ${new_port} 端口。"
@@ -3014,7 +3014,7 @@ fix_dpkg() {
 
 run_system_cleanup() {
   local docker_cleanup_confirm="" cleanup_choice=""
-  ok "正在执行系统清理..."
+  ok "正在执行系统清理…"
   if [ "$PKG_MGR" = "apt" ]; then
     if ! run_with_progress "修复 Debian 软件包状态" fix_dpkg; then
       return 1
@@ -3130,7 +3130,7 @@ manage_bbr() {
     if [ "$current_cc" = "bbr" ] && [ "$current_qdisc" = "fq" ]; then
       ok "BBR + FQ 已配置并生效。"
     else
-      warn "配置已写入，当前未完全生效，可能需要重启。"
+      warn "配置已写入，但尚未完全生效，可能需要重启。"
     fi
     commit_sysctl_conf
   fi
@@ -3196,7 +3196,7 @@ manage_zram() {
 
   if [ "$install_rc" -eq 0 ] && grep -q '^/dev/zram' /proc/swaps 2>/dev/null \
     && sysctl_set "vm.swappiness" "$swap_p" && apply_managed_sysctl; then
-    ok "zRAM 已配置 (${zram_size}MB，swappiness=${swap_p})。"
+    ok "zRAM 已配置（${zram_size} MB，swappiness=${swap_p}）。"
   else
     restore_zram_config
     restore_sysctl_conf
@@ -3439,7 +3439,7 @@ manage_docker() {
     install_rc=$?
     hash -r 2>/dev/null
     if [ "$install_rc" -ne 0 ] || command -v docker &>/dev/null; then
-      err "Docker 软件包卸载未完整成功，未删除任何数据。"
+      err "Docker 软件包未完全卸载，未删除任何数据。"
     else
       read -rp "${C}›${N} 如需删除 /var/lib/docker（容器、镜像、卷），请输入 DELETE-DATA；其他输入保留数据： " data_confirm
       if [ "$data_confirm" = "DELETE-DATA" ]; then
@@ -3465,7 +3465,7 @@ manage_docker() {
     sleep 1
     return
   }
-  ok "正在安装/更新 Docker & Compose，请稍候..."
+  ok "正在安装/更新 Docker & Compose，请稍候…"
   flavor=$(docker_install_flavor)
   if [ "$flavor" = "alpine" ]; then
     if ! pkg_install docker docker-cli-compose; then
@@ -3552,7 +3552,7 @@ manage_timezone() {
     return 1
   fi
   if [ "$(current_timezone)" != "Asia/Shanghai" ]; then
-    err "时区设置后验证失败。"
+    err "时区设置验证失败。"
     sleep 1
     return 1
   fi
@@ -3579,7 +3579,7 @@ screen() {
     pubkey_auth=$(_sshd_val_from_dump "$dump" "pubkeyauthentication")
     root_login=$(_sshd_val_from_dump "$dump" "permitrootlogin")
   else
-    status_badge="${Y}● SSH异常${N}"
+    status_badge="${Y}● SSH 异常${N}"
   fi
   key_count=$(count_authorized_keys 2>/dev/null || echo 0)
 
@@ -3602,13 +3602,13 @@ screen() {
         pwd_str="${G}密码 关${N}"
       fi
     elif [[ "${root_login,,}" =~ ^(no|prohibit-password)$ ]]; then
-      pwd_str="${Y}密码 免密root${N}"
+      pwd_str="${Y}密码 开（root 除外）${N}"
     fi
   fi
   local key_str="${D}密钥 未知${N}"
   if [ "$ssh_ok" -eq 1 ]; then
     key_str="${D}密钥 关${N}"
-    [[ "${pubkey_auth,,}" == "yes" ]] && key_str="${G}密钥 开(${key_count})${N}"
+    [[ "${pubkey_auth,,}" == "yes" ]] && key_str="${G}密钥 开（${key_count}）${N}"
   fi
 
   printf '%sVPS TOOL%s %b %s·%s %s %s%s' "$B" "$N" "$status_badge" "$D" "$N" "${OS_SHORT:-Linux}" "${OS_VER:-}" "$N"
@@ -3630,7 +3630,7 @@ detect_ssh_log
 case "$OS_ID" in
   debian | ubuntu | alpine) ;;
   *)
-    err "不支持的系统：${OS_NAME} (${OS_ID})"
+    err "不支持的系统：${OS_NAME}（${OS_ID}）"
     exit 1
     ;;
 esac
@@ -3669,8 +3669,8 @@ main_menu() {
       6) manage_zram; pause ;;
       7) manage_docker; pause ;;
       8)
-        if yn "系统清理将清理包缓存/临时文件/日志，并清理 Docker 未使用镜像与容器日志，确认继续?" n; then
-          run_system_cleanup || err "系统清理未完整成功"
+        if yn "系统清理将清理软件包缓存、临时文件与日志，并清理 Docker 未使用镜像和容器日志，确认继续？" n; then
+          run_system_cleanup || err "系统清理未完成"
         fi
         pause
         ;;
@@ -3680,7 +3680,7 @@ main_menu() {
         show_combined_status
         pause
         ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }

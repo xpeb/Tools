@@ -88,16 +88,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i+1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 screen() {
   local w=8 cnt notice=$BUF
@@ -119,7 +119,7 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "请以 root 身份运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
@@ -156,7 +156,7 @@ deps() {
   fi
   [ $need = 0 ] && return 0
   dim "安装依赖…"
-  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败：${pk[*]}"; exit 1; }
 }
 
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
@@ -296,7 +296,7 @@ is_up() {
 }
 
 logs_live() {
-  dim "日志中，Ctrl-C 返回"
+  dim "正在查看实时日志，按 Ctrl-C 返回"
   trap ':' INT
   if [ "$INIT" = systemd ]; then
     journalctl -u "$SVC" -n 20 -f --no-pager
@@ -312,9 +312,9 @@ reload() {
   n=$(n_inb)
   [[ $n =~ ^[0-9]+$ ]] || { err "读取配置失败"; return 1; }
   if [ "$n" -eq 0 ]; then
-    if [ "${1:-}" = start ]; then err "暂无入站，无法启动"; return 1; fi
+    if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
     svc stop
-    inf "暂无入站"
+    inf "尚未新增入站"
     return 0
   fi
   svc "${1:-restart}"
@@ -344,7 +344,7 @@ core_install() {
     want=$(jq -r --arg n "$name" '.assets[]?|select(.name==$n)|.digest//empty' <<<"$rel" 2>/dev/null)
     want=${want#sha256:}
     if [ -n "$want" ] && [ "$want" != "$(sha256sum "$tmp/s.tgz" | awk '{print $1}')" ]; then
-      err "SHA256 校验失败: $name"; rm -rf "$tmp"; return 1
+      err "SHA256 校验失败：$name"; rm -rf "$tmp"; return 1
     fi
     tar -xzf "$tmp/s.tgz" -C "$tmp/x" 2>/dev/null || continue
     f=$(find "$tmp/x" -type f -name sing-box | head -n 1)
@@ -450,10 +450,10 @@ ask_port() {
   case $2 in tcp) kl=TCP ;; udp) kl=UDP ;; *) kl="TCP+UDP" ;; esac
   while port_busy "$d" "$2" q; do d=$(( RANDOM % 50000 + 10000 )); done
   while :; do
-    ask p "端口${D}(${kl}，0=返回)${N}" "$d"
+    ask p "端口${D}（${kl}，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     port_busy "$p" "$2" && continue
@@ -465,10 +465,10 @@ ask_new_port() {
   local p=$3 d=$3 k=$2 lbl
   case $k in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "端口${D}(${lbl}，当前 $d，0=返回)${N}" "$d"
+    ask p "端口${D}（${lbl}，当前 $d，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$p" != "$d" ] && port_busy "$p" "$k"; then continue; fi
@@ -489,7 +489,7 @@ gen_reality() {
 valid_name() { [[ $1 =~ ^[A-Za-z0-9._:-]+$ ]]; }
 ask_domain() {
   local __d
-  ask __d "域名${D}(空返回)${N}" ""
+  ask __d "域名${D}（空返回）${N}" ""
   [ -n "$__d" ] || return 1
   valid_name "$__d" || { err "域名无效"; return 1; }
   printf -v "$1" '%s' "$__d"
@@ -499,7 +499,7 @@ cert_self() {
   local d=$1
   valid_name "$d" || { err "域名无效"; return 1; }
   if [[ $d =~ ^[0-9.]+$ || $d == *:* ]]; then err "需域名，不支持 IP"; return 1; fi
-  if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt? 旧链接将失效" n; then return 1; fi
+  if [ -f "$CERTS/$d.crt" ] && ! yn "覆盖 certs/$d.crt？旧链接将失效" n; then return 1; fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
     -keyout "$CERTS/$d.key" -out "$CERTS/$d.crt" -subj "/CN=$d" \
     -addext "subjectAltName=DNS:$d" >/dev/null 2>&1 || { err "生成失败"; return 1; }
@@ -510,7 +510,7 @@ cert_self() {
 cert_import() {
   local d c k
   ask_domain d || return 1
-  ask c "证书(fullchain)" ""; ask k "私钥" ""
+  ask c "证书（fullchain）" ""; ask k "私钥" ""
   [ -f "$c" ] && [ -f "$k" ] || { err "文件不存在"; return 1; }
   openssl x509 -in "$c" -noout 2>/dev/null || { err "证书格式无效"; return 1; }
   [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k" -pubout 2>/dev/null)" ] \
@@ -523,7 +523,7 @@ cert_import() {
 
 cert_acme() {
   local d=$1 e=$2 a=$ACME_HOME/acme.sh t out
-  warn "域名需解析到本机，80 空闲"
+  warn "域名需解析到本机，且 TCP 80 端口空闲"
   port_used 80 tcp && { err "TCP 80 已占用"; return 1; }
   dim "安装依赖…"
   if [ "$PM" = apt ]; then
@@ -548,7 +548,7 @@ cert_acme() {
   dim "申请证书…"
   out=$("$a" --home "$ACME_HOME" --issue -d "$d" --standalone --keylength ec-256 2>&1)
   if [ ! -f "$ACME_HOME/${d}_ecc/$d.cer" ]; then
-    err "证书申请失败:"; printf '%s\n' "$out" | tail -n 6 | pipe_say; return 1
+    err "证书申请失败："; printf '%s\n' "$out" | tail -n 6 | pipe_say; return 1
   fi
   # 续期回调恢复权限；sing-box 自动重载证书
   "$a" --home "$ACME_HOME" --install-cert -d "$d" --ecc \
@@ -572,11 +572,11 @@ pick_cert() {
     CERT_DOMAIN=${list[$((c-1))]}
   else
     case $((c - ${#list[@]})) in
-      1) ask d "自签域名${D}(仅 SNI)${N}" "bing.com"
+      1) ask d "自签域名${D}（仅 SNI）${N}" "bing.com"
          cert_self "$d" || return 1; CERT_DOMAIN=$d ;;
       2) cert_import || return 1 ;;
       3) ask_domain d || return 1
-         ask e "邮箱${D}(到期提醒)${N}" "admin@$d"
+         ask e "邮箱${D}（到期提醒）${N}" "admin@$d"
          cert_acme "$d" "$e" || return 1; CERT_DOMAIN=$d ;;
     esac
   fi
@@ -625,12 +625,12 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 
 set_listen() {
   local new
-  if [ "$1" = v6 ] && ! has_v6_global; then err "未启用 IPv6"; return 1; fi
+  if [ "$1" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return 1; fi
   prep_listen "$1" || return 1
   new=$(jq ".inbounds |= map($(listen_jq "$1"))" "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
   meta_set _listen "\"$1\""
-  ok "监听: $(listen_label "$1")"
+  ok "监听：$(listen_label "$1")"
   [ "$1" = v6 ] && inf "已绑定 $L6（变更需重设）"
   reload
 }
@@ -653,7 +653,7 @@ set_egress() {
   new=$(jq --arg s "$s" '.outbounds |= map(if .tag=="direct"
       then .domain_resolver = {server:"local",strategy:$s} else . end)' "$CFG") || { err "配置生成失败"; return 1; }
   cfg_commit "$new" || return 0
-  ok "出口: $(egress_label "$1")"
+  ok "出口：$(egress_label "$1")"
   reload
 }
 
@@ -733,7 +733,7 @@ menu_edit() {
         ;;
       path)
         cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.transport.path // ""' "$CFG")
-        ask path "WebSocket 路径${D}(当前 $cur，0=返回)${N}" "$cur"
+        ask path "WebSocket 路径${D}（当前 $cur，0=返回）${N}" "$cur"
         [ "$path" = 0 ] && continue
         [[ $path == /* ]] || path=/$path
         [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; continue; }
@@ -744,7 +744,7 @@ menu_edit() {
         ;;
       gsvc)
         cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.transport.service_name // ""' "$CFG")
-        ask gsvc "gRPC 服务名${D}(当前 $cur，0=返回)${N}" "$cur"
+        ask gsvc "gRPC 服务名${D}（当前 $cur，0=返回）${N}" "$cur"
         [ "$gsvc" = 0 ] && continue
         [[ $gsvc =~ ^[A-Za-z0-9_-]+$ ]] || { err "服务名含非法字符"; continue; }
         new=$(jq --arg t "$tag" --arg s "$gsvc" '.inbounds |= map(if .tag==$t then .transport.service_name=$s else . end)' "$CFG")
@@ -754,7 +754,7 @@ menu_edit() {
         ;;
       sni)
         cur=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.tls.server_name // ""' "$CFG")
-        ask d "伪装域名${D}(当前 $cur，0=返回)${N}" "$cur"
+        ask d "伪装域名${D}（当前 $cur，0=返回）${N}" "$cur"
         [ "$d" = 0 ] && continue
         d=${d#*://}; d=${d%%/*}; d=${d%%:*}
         valid_name "$d" || { err "域名无效"; continue; }
@@ -792,7 +792,7 @@ menu_edit() {
             [ "$oc" = 2 ] && otype=salamander || otype=gecko
             opw=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.obfs.password // empty' "$CFG")
             [ -n "$opw" ] || opw=$(openssl rand -hex 16)
-            ask opw "混淆密码${D}(回车随机，0=返回)${N}" "$opw"
+            ask opw "混淆密码${D}（回车随机，0=返回）${N}" "$opw"
             [ "$opw" = 0 ] && continue
             [ -n "$opw" ] || { err "混淆密码不能为空"; continue; }
             new=$(jq --arg t "$tag" --arg ty "$otype" --arg p "$opw"               '.inbounds |= map(if .tag==$t then .obfs={type:$ty,password:$p} else . end)' "$CFG")
@@ -858,7 +858,7 @@ menu_net() {
       1) choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" && set_listen "${lm[t-1]}" ;;
       2) choose t "出口策略" "IPv4 优先" "IPv6 优先" "仅 IPv4" "仅 IPv6" && set_egress "${eg[t-1]}" ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -905,7 +905,7 @@ add_vless() {
     reality)
       ask_port port tcp 443 || return
       [ "$port" != 443 ] && warn "建议使用 443 端口"
-      ask d "伪装域名${D}(TLS 1.3，0=返回)${N}" "addons.mozilla.org"
+      ask d "伪装域名${D}（TLS 1.3，0=返回）${N}" "addons.mozilla.org"
       [ "$d" = 0 ] && return
       d=${d#*://}; d=${d%%/*}; d=${d%%:*}
       valid_name "$d" || { err "域名无效"; return; }
@@ -920,13 +920,13 @@ add_vless() {
 
   case $net in
     ws)
-      ask path "WebSocket 路径${D}(0=返回)${N}" "/$(openssl rand -hex 4)"
+      ask path "WebSocket 路径${D}（0=返回）${N}" "/$(openssl rand -hex 4)"
       [ "$path" = 0 ] && return
       [[ $path == /* ]] || path=/$path
       [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; return; }
       ;;
     grpc)
-      ask gsvc "gRPC 服务名${D}(0=返回)${N}" "$(openssl rand -hex 4)"
+      ask gsvc "gRPC 服务名${D}（0=返回）${N}" "$(openssl rand -hex 4)"
       [ "$gsvc" = 0 ] && return
       [[ $gsvc =~ ^[A-Za-z0-9_-]+$ ]] || { err "服务名含非法字符"; return; }
       ;;
@@ -980,7 +980,7 @@ add_hy2() {
   esac
   if [ -n "$otype" ]; then
     opw=$(openssl rand -hex 16)
-    ask opw "混淆密码${D}(回车随机，0=返回)${N}" "$opw"
+    ask opw "混淆密码${D}（回车随机，0=返回）${N}" "$opw"
     [ "$opw" = 0 ] && return
     [ -n "$opw" ] || { err "混淆密码不能为空"; return; }
   fi
@@ -1119,19 +1119,19 @@ show_link() {
   [ "$ty" = snell ] && inf "Surge 节点配置"
   if [ -n "$mh" ] && is_self "$CERTS/$mh.crt"; then
     if [ "$ty" = anytls ]; then
-      warn "自签证书($mh)：仅 insecure=1"
+      warn "自签证书（$mh）：仅 insecure=1"
     else
-      warn "自签证书($mh)：已附指纹，需允许不安全连接"
+      warn "自签证书（$mh）：已附指纹，需允许不安全连接"
     fi
   fi
-  inf "请放行端口"
+  inf "请确保防火墙已放行对应端口"
 }
 
 # ── 入站列表/删除 ──
 list_inbounds() {
   local n
   n=$(n_inb)
-  if [ "${n:-0}" -eq 0 ]; then inf "暂无入站"; return 1; fi
+  if [ "${n:-0}" -eq 0 ]; then inf "尚未新增入站"; return 1; fi
   jq -r '.inbounds|to_entries[]|"\(.key+1)\t\(.value.tag)"' "$CFG" \
     | while IFS=$'\t' read -r i t; do item "$i" "$t"; done
   item 0 "返回"
@@ -1157,7 +1157,7 @@ menu_del() {
   local new
   screen "删除入站"
   pick_tag || return
-  yn "确认删除 $PICKED?" n || return
+  yn "确认删除 $PICKED？" n || return
   new=$(jq --arg t "$PICKED" 'del(.inbounds[]|select(.tag==$t))' "$CFG")
   cfg_commit "$new" || return
   meta_del "$PICKED"
@@ -1187,13 +1187,13 @@ menu_cert() {
          if [ ! -f "$CERTS/$d.crt" ]; then err "证书不存在"; continue; fi
          used=$(jq -r --arg c "$CERTS/$d.crt" '[.inbounds[].tls.certificate_path?]|index($c)//empty' "$CFG")
          if [ -n "$used" ]; then err "证书正被使用"; continue; fi
-         if yn "确认删除证书 $d?" n; then
+         if yn "确认删除证书 $d？" n; then
            [ -x "$ACME_HOME/acme.sh" ] && "$ACME_HOME/acme.sh" --home "$ACME_HOME" --remove -d "$d" --ecc >/dev/null 2>&1
            rm -rf "$ACME_HOME/${d}_ecc"
            rm -f "$CERTS/$d.crt" "$CERTS/$d.key"; ok "已删除"
          fi ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1213,7 +1213,7 @@ menu_svc() {
       3) reload ;;
       4) logs_live ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1224,7 +1224,7 @@ menu_update() {
   tag=$(latest_tag) || { err "获取版本失败"; return; }
   refresh_ver
   if [ "$XVER" = "${tag#v}" ]; then
-    ok "已是最新 v$XVER"; return
+    ok "已是最新版本 v$XVER"; return
   fi
   dim "v${XVER:-?} → $tag"
   core_install "$tag" || return
@@ -1237,7 +1237,7 @@ acme_cron() { crontab -l 2>/dev/null | grep -qF "$ACME_HOME"; }
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p rest
   screen "卸载脚本"
-  yn "确认卸载全部数据?" n || return
+  yn "确认卸载全部数据？" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -1276,7 +1276,7 @@ menu_uninstall() {
   for p in "$DIR" "$ACME_HOME" /etc/systemd/system/$SVC.service /etc/init.d/$SVC \
     /etc/systemd/system/$NFT_SVC.service /etc/init.d/$NFT_SVC \
     /run/$SVC.pid /run/$NFT_SVC.pid "$LOG_FILE" /etc/sysctl.d/99-$SVC-relay.conf; do
-    [ -e "$p" ] && { warn "残留 $p"; left=1; }
+    [ -e "$p" ] && { warn "残留：$p"; left=1; }
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组 $USR"; left=1; fi
@@ -1515,16 +1515,16 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP${D}(0=返回)${N}" ""
+    ask dip "目标 IP${D}（0=返回）${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
-    bad "IPv4 无效"
+    bad "IPv4 地址无效"
   done
   while :; do
-    ask dp "目标端口${D}(0=返回)${N}" ""
+    ask dp "目标端口${D}（0=返回）${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
-    bad "端口 1-65535"
+    bad "端口需为 1-65535"
   done
   dp=$((10#$dp))
   printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
@@ -1532,7 +1532,7 @@ relay_add() {
     sed -i '$d' "$RELAY_CONF"
     return 1
   fi
-  ok "已添加: $lp/$kind → $dip:$dp"
+  ok "已添加：$lp/$kind → $dip:$dp"
 }
 
 relay_del() {
@@ -1540,7 +1540,7 @@ relay_del() {
   local -a arr out
   mapfile -t arr < <(relay_lines)
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号${D}(0=返回)${N}" 0
+  ask c "删除序号${D}（0=返回）${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1557,7 +1557,7 @@ relay_del() {
 }
 
 relay_clear() {
-  yn "确认清除全部中转规则?" n || return
+  yn "确认清除全部中转规则？" n || return
   : > "$RELAY_CONF"
   relay_apply_rules
   ok "已清除"
@@ -1566,7 +1566,7 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除规则与服务" n || return
+  yn "确认卸载 nftables？将清除规则与服务" n || return
   relay_remove
   : > "$RELAY_CONF"
   if [ $had = 1 ]; then
@@ -1602,7 +1602,7 @@ menu_relay() {
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1624,7 +1624,7 @@ menu_guard() {
       2) if bt_enabled; then bt_set 0; else bt_set 1; fi ;;
       3) menu_relay ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1659,16 +1659,16 @@ cn_fetch() {
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="无判定字段(HTTP $http)"
+    CN_REASON="无判定字段（HTTP $http）"
   done
   CN_CODE=
   return 1
 }
 
 cn_row() {
-  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
-  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
-  else ok "$1: 正常 · $2"; fi
+  if [ -z "$2" ]; then warn "$1：获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1：送中 · CN"
+  else ok "$1：正常 · $2"; fi
 }
 
 menu_check() {
@@ -1676,7 +1676,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
@@ -1733,7 +1733,7 @@ menu_main() {
       10) menu_guard ;;
       11) menu_uninstall ;;
       0) exit 0 ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1741,12 +1741,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请在终端中运行: bash sing-box.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行：bash sing-box.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未安装 sing-box，是否安装?" y || exit 0
+    yn "未安装 sing-box，是否安装？" y || exit 0
   fi
   deps
   ensure_user

@@ -90,16 +90,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i + 1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 pause() {
   local _
@@ -128,7 +128,7 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "请以 root 身份运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
@@ -163,7 +163,7 @@ deps() {
   for c in curl jq tar sha256sum od; do command -v "$c" >/dev/null 2>&1 || need=1; done
   [ $need = 0 ] && return 0
   dim "安装依赖…"
-  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败：${pk[*]}"; exit 1; }
 }
 
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
@@ -360,7 +360,7 @@ ask_user_pass() {
   local _v=$1 _def _p _bytes
   _def=$(gen_pass)
   while :; do
-    ask _p "密码${D}(回车随机，0=返回)${N}" "$_def"
+    ask _p "密码${D}（回车随机，0=返回）${N}" "$_def"
     [ "$_p" = 0 ] && return 1
     [ -n "$_p" ] || continue
     _bytes=$(printf '%s' "$_p" | wc -c | tr -d ' ')
@@ -445,7 +445,7 @@ core_install() {
   asset="mita_${ver}_linux_${ARCH}.tar.gz"
   url="https://github.com/enfein/mieru/releases/download/v$ver/$asset"
   tmp=$(mktemp -d)
-  dim "下载 mita v$ver ($ARCH)…"
+  dim "下载 mita v$ver（$ARCH）…"
   if ! curl -fsSL -m180 -o "$tmp/$asset" "$url" 2>/dev/null; then
     rm -rf "$tmp"; err "下载失败"; return 1
   fi
@@ -520,7 +520,7 @@ show_link() {
     uh=$h; [[ $h == *:* ]] && uh="[$h]"
     say "mierus://$(urlenc "$uname"):$(urlenc "$pw")@$uh?$q"
   done
-  inf "请放行上述端口（TCP/UDP 按端口列表）"
+  inf "请确保防火墙已放行上述端口（TCP/UDP 按端口列表）"
 }
 
 valid_ip() {
@@ -538,7 +538,7 @@ ask_user_index() {
   local n idx
   n=$(jq '.users|length' "$CFG" 2>/dev/null || echo 0)
   [ "${n:-0}" -gt 0 ] || { err "暂无用户"; return 1; }
-  ask idx "用户序号${D}(0=返回)${N}" 0
+  ask idx "用户序号${D}（0=返回）${N}" 0
   [[ $idx =~ ^[0-9]{1,4}$ ]] || return 1
   idx=$((10#$idx)); [ "$idx" -ge 1 ] && [ "$idx" -le "$n" ] || return 1
   printf -v "$1" '%s' "$idx"
@@ -558,9 +558,9 @@ menu_users() {
     sel c
     case $c in
       1)
-        ask name "用户名${D}(q=返回)${N}" "user$((n + 1))"
+        ask name "用户名${D}（q=返回）${N}" "user$((n + 1))"
         is_q "$name" && continue
-        valid_user_name "$name" || { err "用户名无效 (1-64 字节)"; continue; }
+        valid_user_name "$name" || { err "用户名无效（1-64 字节）"; continue; }
         if jq -e --arg n "$name" '.users|any(.name==$n)' "$CFG" >/dev/null 2>&1; then
           err "用户已存在"; continue
         fi
@@ -572,7 +572,7 @@ menu_users() {
         if [ "${n:-0}" -le 1 ]; then err "至少保留一个用户"; continue; fi
         ask_user_index uidx || continue
         name=$(jq -r --argjson i "$((uidx - 1))" '.users[$i].name' "$CFG")
-        yn "确认删除用户 $name?" n || continue
+        yn "确认删除用户 $name？" n || continue
         new=$(jq --argjson i "$((uidx - 1))" 'del(.users[$i])' "$CFG")
         cfg_commit "$new" && ok "已删除用户 $name"
         ;;
@@ -584,7 +584,7 @@ menu_users() {
         cfg_commit "$new" && ok "已重置 $name 的密码"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -598,9 +598,9 @@ menu_add() {
   n=$(jq '.portBindings|length' "$CFG" 2>/dev/null || echo 0)
   [ "${n:-0}" -eq 0 ] && defspec=2027
   while :; do
-    ask spec "端口${D}(1025-65535 或 2012-2022 范围，0=返回)${N}" "$defspec"
+    ask spec "端口${D}（1025-65535 或 2012-2022 范围，0=返回）${N}" "$defspec"
     [ "$spec" = 0 ] && return
-    bounds=$(spec_bounds "$spec") || { bad "端口格式无效 (1025-65535)"; continue; }
+    bounds=$(spec_bounds "$spec") || { bad "端口格式无效（1025-65535）"; continue; }
     read -r s e <<<"$bounds"
     if binding_conflict "$proto" "$s" "$e"; then bad "与现有端口冲突"; continue; fi
     if [ "$s" = "$e" ] && port_used "$s" "$(printf '%s' "$proto" | tr 'A-Z' 'a-z')"; then
@@ -612,9 +612,9 @@ menu_add() {
   n=$(jq '.users|length' "$CFG" 2>/dev/null || echo 0)
   if [ "${n:-0}" -eq 0 ]; then
     while :; do
-      ask name "用户名${D}(0=返回)${N}" "mieru"
+      ask name "用户名${D}（0=返回）${N}" "mieru"
       [ "$name" = 0 ] && return
-      valid_user_name "$name" || { bad "用户名无效 (1-64 字节)"; continue; }
+      valid_user_name "$name" || { bad "用户名无效（1-64 字节）"; continue; }
       break
     done
     ask_user_pass pw || return
@@ -626,7 +626,7 @@ menu_add() {
     new=$(printf '%s' "$new" | jq --arg p "$proto" --arg r "$s-$e" '.portBindings += [{portRange:$r,protocol:$p}]')
   fi
   cfg_commit "$new" || return 1
-  ok "入站已添加: $proto $spec"
+  ok "入站已添加：$proto $spec"
   show_link
 }
 
@@ -649,7 +649,7 @@ menu_ports() {
       1)
         choose proto "协议" "TCP" "UDP" || continue
         case $proto in 1) proto=TCP ;; *) proto=UDP ;; esac
-        ask spec "端口/范围${D}(1025-65535，如 2027 或 2012-2022，q=返回)${N}" ""
+        ask spec "端口/范围${D}（1025-65535，如 2027 或 2012-2022，q=返回）${N}" ""
         is_q "$spec" && continue
         bounds=$(spec_bounds "$spec") || { err "端口格式无效"; continue; }
         read -r s e <<<"$bounds"
@@ -664,14 +664,14 @@ menu_ports() {
         ;;
       2)
         if [ "${n:-0}" -le 1 ]; then err "至少保留一个端口"; continue; fi
-        ask idx "端口序号${D}(0=返回)${N}" 0
+        ask idx "端口序号${D}（0=返回）${N}" 0
         [[ $idx =~ ^[0-9]{1,4}$ ]] || continue
         idx=$((10#$idx)); [ "$idx" -ge 1 ] && [ "$idx" -le "$n" ] || continue
         new=$(jq --argjson i "$((idx - 1))" 'del(.portBindings[$i])' "$CFG")
         cfg_commit "$new" && ok "已删除端口"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -697,10 +697,10 @@ menu_settings() {
     case $c in
       1)
         v=$(jq -r '.mtu // 1400' "$CFG")
-        ask v "MTU${D}(1280-1500，当前 $v，q=返回)${N}" "$v"
+        ask v "MTU${D}（1280-1500，当前 $v，q=返回）${N}" "$v"
         is_q "$v" && continue
         if ! [[ $v =~ ^[0-9]{4}$ ]] || [ "$((10#$v))" -lt 1280 ] || [ "$((10#$v))" -gt 1500 ]; then
-          err "MTU 范围 1280-1500"; continue
+          err "MTU 需在 1280-1500 之间"; continue
         fi
         new=$(jq --argjson m "$((10#$v))" '.mtu=$m' "$CFG")
         cfg_commit "$new" && ok "MTU: $((10#$v))"
@@ -709,11 +709,11 @@ menu_settings() {
         choose v "DNS 策略" "USE_FIRST_IP" "PREFER_IPv4" "PREFER_IPv6" "ONLY_IPv4" "ONLY_IPv6" || continue
         global_opt=${DNS_OPTS[$((v - 1))]}
         new=$(jq --arg v "$global_opt" '.dns = ((.dns // {}) + {dualStack:$v})' "$CFG")
-        cfg_commit "$new" && ok "DNS 策略: $global_opt"
+        cfg_commit "$new" && ok "DNS 策略：$global_opt"
         ;;
       3)
         old=$(jq -r '.listenIPAddress // empty' "$CFG")
-        ask h "监听 IP${D}(空/- 全部，q=返回)${N}" "$old"
+        ask h "监听 IP${D}（空/- 全部，q=返回）${N}" "$old"
         is_q "$h" && continue
         if [ -z "$h" ] || [ "$h" = "-" ]; then
           new=$(jq 'del(.listenIPAddress)' "$CFG")
@@ -726,14 +726,14 @@ menu_settings() {
         fi
         ;;
       4)
-        ask h "分享主机${D}(- 自动，q=返回)${N}" "$(meta_get share_host)"
+        ask h "分享主机${D}（- 自动，q=返回）${N}" "$(meta_get share_host)"
         is_q "$h" && continue
         old=$(meta_get share_host)
         [ "$h" = "$old" ] && continue
         if [ -z "$h" ] || [ "$h" = "-" ]; then
-          meta_update 'del(.share_host)' && ok "分享主机: 自动"
+          meta_update 'del(.share_host)' && ok "分享主机：自动"
         elif [[ $h =~ ^[A-Za-z0-9._:-]+$ ]]; then
-          meta_update --arg h "$h" '.share_host=$h' && ok "分享主机: $h"
+          meta_update --arg h "$h" '.share_host=$h' && ok "分享主机：$h"
         else
           err "主机名无效"
         fi
@@ -742,10 +742,10 @@ menu_settings() {
         choose v "日志级别" "INFO" "DEBUG" "WARN" "ERROR" || continue
         case $v in 1) v=INFO ;; 2) v=DEBUG ;; 3) v=WARN ;; *) v=ERROR ;; esac
         new=$(jq --arg v "$v" '.loggingLevel=$v' "$CFG")
-        cfg_commit "$new" && ok "日志级别: $v"
+        cfg_commit "$new" && ok "日志级别：$v"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -767,7 +767,7 @@ menu_svc() {
       3) reload ;;
       4) logs_live ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -777,7 +777,7 @@ menu_update() {
   screen "更新内核"
   ver=$(latest_ver) || { err "获取版本失败"; return 1; }
   refresh_ver
-  if [ "$VER" = "$ver" ]; then ok "已是最新 v$VER"; return 0; fi
+  if [ "$VER" = "$ver" ]; then ok "已是最新版本 v$VER"; return 0; fi
   dim "v${VER:-?} → v$ver"
   core_install "$ver" || return 1
   svc_write
@@ -787,7 +787,7 @@ menu_update() {
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
-  yn "确认卸载全部数据?" n || return
+  yn "确认卸载全部数据？" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -820,10 +820,10 @@ menu_uninstall() {
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   for p in "/etc/systemd/system/$SVC.service" "/etc/init.d/$SVC" "$DIR"  "$UDS_DIR" "$LIB_DIR" "/run/$SVC.pid" "$LOG_FILE"; do
-    [ -e "$p" ] && { warn "残留: $p"; left=1; }
+    [ -e "$p" ] && { warn "残留：$p"; left=1; }
   done
-  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户: $USR"; left=1; fi
-  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组: $USR"; left=1; fi
+  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户：$USR"; left=1; fi
+  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组：$USR"; left=1; fi
   if [ $rmnft = 1 ] && nft_present; then warn "残留 nftables"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; else err "有残留，请检查"; fi
   exit 0
@@ -974,10 +974,10 @@ relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "中转端口${D}($lbl，0=返回)${N}" "$d"
+    ask p "中转端口${D}（$lbl，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$kind" != udp ] && port_in_use "$p" tcp; then bad "TCP $p 已占用"; continue; fi
@@ -1138,16 +1138,16 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   relay_ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP${D}(0=返回)${N}" ""
+    ask dip "目标 IP${D}（0=返回）${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
-    bad "IPv4 无效"
+    bad "IPv4 地址无效"
   done
   while :; do
-    ask dp "目标端口${D}(0=返回)${N}" ""
+    ask dp "目标端口${D}（0=返回）${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
-    bad "端口 1-65535"
+    bad "端口需为 1-65535"
   done
   dp=$((10#$dp))
   printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
@@ -1155,7 +1155,7 @@ relay_add() {
     sed -i '$d' "$RELAY_CONF"
     return 1
   fi
-  ok "已添加: $lp/$kind → $dip:$dp"
+  ok "已添加：$lp/$kind → $dip:$dp"
 }
 
 relay_del() {
@@ -1168,7 +1168,7 @@ relay_del() {
     done < "$RELAY_CONF"
   fi
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号${D}(0=返回)${N}" 0
+  ask c "删除序号${D}（0=返回）${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1185,7 +1185,7 @@ relay_del() {
 }
 
 relay_clear() {
-  yn "确认清除全部中转规则?" n || return
+  yn "确认清除全部中转规则？" n || return
   : > "$RELAY_CONF"
   nft_apply
   ok "已清除"
@@ -1194,7 +1194,7 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除防护与中转规则" n || return
+  yn "确认卸载 nftables？将清除防护与中转规则" n || return
   rm -f "$GUARD_MARK"
   : > "$RELAY_CONF"
   nft_svc_remove
@@ -1234,7 +1234,7 @@ menu_relay() {
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1254,7 +1254,7 @@ menu_guard() {
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
       2) menu_relay ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1289,16 +1289,16 @@ cn_fetch() {
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="无判定字段(HTTP $http)"
+    CN_REASON="无判定字段（HTTP $http）"
   done
   CN_CODE=
   return 1
 }
 
 cn_row() {
-  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
-  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
-  else ok "$1: 正常 · $2"; fi
+  if [ -z "$2" ]; then warn "$1：获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1：送中 · CN"
+  else ok "$1：正常 · $2"; fi
 }
 
 menu_check() {
@@ -1306,7 +1306,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
@@ -1347,7 +1347,7 @@ menu_main() {
         5) menu_guard ;;
         6) menu_uninstall ;;
         0) exit 0 ;;
-        *) err "无效" ;;
+        *) err "无效选择" ;;
       esac
       continue
     fi
@@ -1374,7 +1374,7 @@ menu_main() {
       9) menu_guard ;;
       10) menu_uninstall ;;
       0) exit 0 ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1382,12 +1382,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请在终端中运行: bash mieru.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行：bash mieru.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未安装 Mieru (mita)，是否安装?" y || exit 0
+    yn "未安装 Mieru（mita），是否安装？" y || exit 0
   fi
   deps
   ensure_user

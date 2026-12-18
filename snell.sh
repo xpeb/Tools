@@ -80,16 +80,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i+1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 screen() {
   local w=5 cnt notice=$BUF
@@ -111,7 +111,7 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "请以 root 身份运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
@@ -156,7 +156,7 @@ deps() {
   fi
   [ $need = 0 ] && return 0
   dim "安装依赖…"
-  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败：${pk[*]}"; exit 1; }
 }
 
 # /proc 大小恒为 0，按内容判断
@@ -301,7 +301,7 @@ is_up() {
 }
 
 logs_live() {
-  dim "日志中，Ctrl-C 返回"
+  dim "正在查看实时日志，按 Ctrl-C 返回"
   trap ':' INT
   if [ "$INIT" = systemd ]; then
     journalctl -u "$SVC" -n 20 -f --no-pager
@@ -340,7 +340,7 @@ snell_fetch() {
   fi
   chmod +x "$bin"
   got=$("$bin" -v 2>&1 | parse_ver)
-  [ "$got" = "$v" ] || { err "二进制版本不匹配: ${got:-无法运行}"; return 1; }
+  [ "$got" = "$v" ] || { err "二进制版本不匹配：${got:-无法运行}"; return 1; }
 }
 
 snell_install() {
@@ -484,10 +484,10 @@ ask_port() {
   local p d=$2
   while port_busy "$d" q; do d=$(( RANDOM % 50000 + 10000 )); done
   while :; do
-    ask p "端口${D}(TCP，0=返回)${N}" "$d"
+    ask p "端口${D}（TCP，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     port_busy "$p" && continue
@@ -498,10 +498,10 @@ ask_port() {
 ask_new_port() {
   local p d=$2
   while :; do
-    ask p "端口${D}(TCP，当前 $d，0=返回)${N}" "$d"
+    ask p "端口${D}（TCP，当前 $d，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$p" != "$d" ] && port_busy "$p"; then continue; fi
@@ -541,10 +541,10 @@ show_link() {
     say "$line"
   done
   if is_v6; then
-    warn "v6 为 beta，客户端需 version=6 且 mode 与服务端一致"
-    inf "请放行 TCP $PORT"
+    warn "Snell v6 为测试版，客户端需设置 version=6 且 mode 与服务端一致"
+    inf "请确保防火墙已放行 TCP $PORT"
   else
-    inf "请放行 TCP+UDP $PORT（v5 QUIC 代理）"
+    inf "请确保防火墙已放行 TCP+UDP $PORT（v5 QUIC 代理）"
   fi
   [ "$MODE" = unsafe-raw ] && is_v6 && warn "unsafe-raw 不加密不混淆，仅限可信内网或安全隧道"
 }
@@ -562,13 +562,13 @@ menu_add() {
   screen "新增入站"
   if has_cfg; then
     cfg_load; oldport=$PORT
-    yn "已存在入站，重新创建将重置端口/PSK（旧链接失效），继续?" n || return
+    yn "已存在入站，重新创建将重置端口/PSK（旧链接失效），继续？" n || return
   fi
   choose c "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
   LMODE=${lm[$((c - 1))]}
-  if [ "$LMODE" = v6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$LMODE" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   if [ "$LMODE" = dual ] && ! has_v6_global; then
-    inf "未检测到公网 IPv6，仅监听 IPv4"
+    inf "未检测到公网 IPv6，已改为仅监听 IPv4"
     LMODE=v4
   fi
   if [ -n "$oldport" ]; then
@@ -578,10 +578,10 @@ menu_add() {
   fi
   defpsk=$(openssl rand -hex 16)
   while :; do
-    ask psk "PSK${D}(12-255 字节，回车随机，0=返回)${N}" "$defpsk"
+    ask psk "PSK${D}（12-255 字节，回车随机，0=返回）${N}" "$defpsk"
     [ "$psk" = 0 ] && return
     valid_psk "$psk" && break
-    bad "PSK 需 12-255 字节且不能包含空白"
+    bad "PSK 需为 12-255 字节且不能包含空白"
   done
   PSK=$psk
   if is_v6; then
@@ -634,7 +634,7 @@ menu_edit() {
         choose t "加密模式" "default（混淆+AES，推荐）" "unshaped（仅 AES，快约 10%）" "unsafe-raw（明文，仅内网）" || continue
         case $t in 1) MODE=default ;; 2) MODE=unshaped ;; 3) MODE=unsafe-raw ;; esac
         cfg_save || continue
-        ok "加密模式: $MODE"
+        ok "加密模式：$MODE"
         reload
         ;;
     esac
@@ -648,16 +648,16 @@ menu_edit() {
 set_listen() {
   local mode=$1 new
   cfg_load
-  if [ "$mode" = v6 ] && ! has_v6_global; then err "未启用 IPv6"; return 1; fi
+  if [ "$mode" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return 1; fi
   if [ "$mode" = dual ] && ! has_v6_global; then
-    inf "未检测到公网 IPv6，仅监听 IPv4"
+    inf "未检测到公网 IPv6，已改为仅监听 IPv4"
     mode=v4
   fi
   new=$(listen_value "$mode" "$PORT")
   LISTEN=$new; LMODE=$mode
   cfg_save || return 1
   meta_set _listen "$mode"
-  ok "监听: $(listen_label "$mode")"
+  ok "监听：$(listen_label "$mode")"
   reload
 }
 
@@ -665,13 +665,13 @@ set_dns() {
   local d
   cfg_load
   while :; do
-    ask d "DNS 服务器${D}(逗号分隔 IP，- 清空，当前 ${DNS:-系统}，0=返回)${N}" "$DNS"
+    ask d "DNS 服务器${D}（逗号分隔 IP，- 清空，当前 ${DNS:-系统}，0=返回）${N}" "$DNS"
     [ "$d" = 0 ] && return
     [ "$d" = - ] && d=
     d=${d// /}
     valid_dns "$d" || { bad "DNS 地址无效"; continue; }
     DNS=$d; cfg_save || return 1
-    ok "DNS 已更新: ${DNS:-系统默认}"
+    ok "DNS 已更新：${DNS:-系统默认}"
     reload
     return
   done
@@ -681,8 +681,8 @@ set_dip() {
   cfg_load
   DIP=$1
   cfg_save || return 1
-  if is_v6; then ok "DNS IP 偏好: $DIP"
-  else ok "IPv6 出站: $([ "$DIP" = ipv4-only ] && echo 已关闭 || echo 已开启)"; fi
+  if is_v6; then ok "DNS IP 偏好：$DIP"
+  else ok "IPv6 出站：$([ "$DIP" = ipv4-only ] && echo 已关闭 || echo 已开启)"; fi
   reload
 }
 
@@ -690,12 +690,12 @@ set_egress() {
   local e
   cfg_load
   while :; do
-    ask e "出口接口${D}(网卡名如 eth0，- 取消绑定，当前 ${EGRESS:-无}，0=返回)${N}" "$EGRESS"
+    ask e "出口接口${D}（网卡名如 eth0，- 取消绑定，当前 ${EGRESS:-无}，0=返回）${N}" "$EGRESS"
     [ "$e" = 0 ] && return
     [ "$e" = - ] && e=
     if [ -n "$e" ] && ! valid_iface "$e"; then bad "接口不存在"; continue; fi
     EGRESS=$e; cfg_save || return 1
-    ok "出口接口: ${EGRESS:-未绑定}"
+    ok "出口接口：${EGRESS:-未绑定}"
     reload
     return
   done
@@ -731,7 +731,7 @@ menu_net() {
          fi ;;
       4) set_egress ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -752,7 +752,7 @@ menu_svc() {
       3) reload ;;
       4) logs_live ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -765,7 +765,7 @@ menu_update() {
   choose c "选择版本" "v$VER6（最新 · beta）" "v$VER5（稳定 · 支持 QUIC 代理）" || return
   case $c in 1) v=$VER6 ;; 2) v=$VER5 ;; esac
   if [ "$v" = "$VER6" ] && [ "$ARCH" = armv7l ]; then err "v$VER6 不支持 armv7l"; return; fi
-  if [ "$VER" = "$v" ]; then ok "已是最新 v$VER"; return; fi
+  if [ "$VER" = "$v" ]; then ok "已是最新版本 v$VER"; return; fi
   dim "v${VER:-?} → v$v"
   snell_install "$v" || return
   svc_write
@@ -782,7 +782,7 @@ menu_update() {
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
-  yn "确认卸载全部数据?" n || return
+  yn "确认卸载全部数据？" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -814,7 +814,7 @@ menu_uninstall() {
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC /run/$SVC.pid "$LOG_FILE"; do
-    [ -e "$p" ] && { warn "残留 $p"; left=1; }
+    [ -e "$p" ] && { warn "残留：$p"; left=1; }
   done
   if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户 $USR"; left=1; fi
   if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组 $USR"; left=1; fi
@@ -963,10 +963,10 @@ relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "中转端口${D}($lbl，0=返回)${N}" "$d"
+    ask p "中转端口${D}（$lbl，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$kind" != udp ] && port_in_use "$p" tcp; then bad "TCP $p 已占用"; continue; fi
@@ -1127,16 +1127,16 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   relay_ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP${D}(0=返回)${N}" ""
+    ask dip "目标 IP${D}（0=返回）${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
-    bad "IPv4 无效"
+    bad "IPv4 地址无效"
   done
   while :; do
-    ask dp "目标端口${D}(0=返回)${N}" ""
+    ask dp "目标端口${D}（0=返回）${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
-    bad "端口 1-65535"
+    bad "端口需为 1-65535"
   done
   dp=$((10#$dp))
   printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
@@ -1144,7 +1144,7 @@ relay_add() {
     sed -i '$d' "$RELAY_CONF"
     return 1
   fi
-  ok "已添加: $lp/$kind → $dip:$dp"
+  ok "已添加：$lp/$kind → $dip:$dp"
 }
 
 relay_del() {
@@ -1157,7 +1157,7 @@ relay_del() {
     done < "$RELAY_CONF"
   fi
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号${D}(0=返回)${N}" 0
+  ask c "删除序号${D}（0=返回）${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1174,7 +1174,7 @@ relay_del() {
 }
 
 relay_clear() {
-  yn "确认清除全部中转规则?" n || return
+  yn "确认清除全部中转规则？" n || return
   : > "$RELAY_CONF"
   nft_apply
   ok "已清除"
@@ -1183,7 +1183,7 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除防护与中转规则" n || return
+  yn "确认卸载 nftables？将清除防护与中转规则" n || return
   rm -f "$GUARD_MARK"
   : > "$RELAY_CONF"
   nft_svc_remove
@@ -1223,7 +1223,7 @@ menu_relay() {
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1243,7 +1243,7 @@ menu_guard() {
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
       2) menu_relay ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1278,16 +1278,16 @@ cn_fetch() {
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="无判定字段(HTTP $http)"
+    CN_REASON="无判定字段（HTTP $http）"
   done
   CN_CODE=
   return 1
 }
 
 cn_row() {
-  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
-  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
-  else ok "$1: 正常 · $2"; fi
+  if [ -z "$2" ]; then warn "$1：获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1：送中 · CN"
+  else ok "$1：正常 · $2"; fi
 }
 
 menu_check() {
@@ -1295,7 +1295,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
@@ -1344,7 +1344,7 @@ menu_main() {
         5) menu_guard ;;
         6) menu_uninstall ;;
         0) exit 0 ;;
-        *) err "无效" ;;
+        *) err "无效选择" ;;
       esac
       continue
     fi
@@ -1367,7 +1367,7 @@ menu_main() {
       7) menu_guard ;;
       8) menu_uninstall ;;
       0) exit 0 ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1375,12 +1375,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请在终端中运行: bash snell.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行：bash snell.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未安装 Snell Server，是否安装?" y || exit 0
+    yn "未安装 Snell Server，是否安装？" y || exit 0
   fi
   deps
   ensure_user

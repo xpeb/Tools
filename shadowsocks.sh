@@ -91,16 +91,16 @@ choose() {
   for __o in "$@"; do item "$__i" "$__o"; __i=$((__i + 1)); done
   item 0 "返回"
   while :; do
-    ask __c "选择" 0
-    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
+    ask __c "请选择" 0
+    if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效选择"; continue; fi
     __c=$((10#$__c))
-    if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
+    if [ "$__c" -gt "$#" ]; then bad "无效选择"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
+sel() { item 0 "${2:-返回}"; ask "$1" "请选择" 0; }
 
 pause() {
   local _
@@ -129,7 +129,7 @@ screen() {
 
 # ── 环境 ──
 detect() {
-  [ "$(id -u)" = 0 ] || { err "需要 root 运行"; exit 1; }
+  [ "$(id -u)" = 0 ] || { err "请以 root 身份运行"; exit 1; }
   # shellcheck disable=SC1091
   . /etc/os-release 2>/dev/null
   case " ${ID:-} ${ID_LIKE:-} " in
@@ -170,7 +170,7 @@ deps() {
   done
   [ $need = 0 ] && return 0
   dim "安装依赖…"
-  pkg "${pk[@]}" || { err "依赖安装失败: ${pk[*]}"; exit 1; }
+  pkg "${pk[@]}" || { err "依赖安装失败：${pk[*]}"; exit 1; }
 }
 
 # /proc 大小恒为 0，按内容判断
@@ -360,11 +360,11 @@ set_listen() {
     v6) addr="::"; v6=true ;;
     *) return 1 ;;
   esac
-  if [ "$mode" = v6 ] && ! has_v6_global; then err "未启用全局 IPv6"; return 1; fi
+  if [ "$mode" = v6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return 1; fi
   new=$(jq --arg a "$addr" --argjson v6 "$v6" '.servers |= map(.server=$a) | .ipv6_only=$v6' "$CFG")
   cfg_commit "$new" || return 1
   meta_update --arg k _listen --arg v "$mode" '.[$k]=$v' || true
-  ok "监听: $(listen_label "$mode")"
+  ok "监听：$(listen_label "$mode")"
 }
 
 cfg_commit() {
@@ -430,10 +430,10 @@ ask_port() {
   local __v=$1 lbl=$2 d=$3 k=$4 p
   while port_busy "$d" "$k" q; do d=$((RANDOM % 50000 + 10000)); done
   while :; do
-    ask p "端口${D}(${lbl}，0=返回)${N}" "$d"
+    ask p "端口${D}（${lbl}，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if port_busy "$p" "$k"; then continue; fi
@@ -444,10 +444,10 @@ ask_port() {
 ask_new_port() {
   local __v=$1 lbl=$2 d=$3 k=$4 p
   while :; do
-    ask p "端口${D}(${lbl}，当前 $d，0=返回)${N}" "$d"
+    ask p "端口${D}（${lbl}，当前 $d，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$p" != "$d" ] && port_busy "$p" "$k"; then continue; fi
@@ -496,7 +496,7 @@ ask_pass() {
   local __v=$1 m=$2 def p
   def=$(gen_pass "$m")
   while :; do
-    ask p "密码${D}(回车随机，0=返回)${N}" "$def"
+    ask p "密码${D}（回车随机，0=返回）${N}" "$def"
     [ "$p" = 0 ] && return 1
     if valid_pass "$m" "$p"; then printf -v "$__v" '%s' "$p"; return 0; fi
     bad "密码不符合 $m 要求"
@@ -541,7 +541,7 @@ core_install() {
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     url="$base/shadowsocks-v$ver.$t.tar.xz"
-    dim "下载 v$ver ($t)…"
+    dim "下载 v$ver（$t）…"
     curl -fsSL -m180 -o "$tmp/ss.tar.xz" "$url" 2>/dev/null || continue
     want=$(curl -fsSL -m30 "$url.sha256" 2>/dev/null | awk '{print $1; exit}')
     [ -n "$want" ] || { warn "无官方 SHA256，跳过校验"; continue; }
@@ -607,7 +607,7 @@ show_link() {
     fi
     say "$(ss_link "$tag$sfx" "$h" "$port" "$method" "$password")"
   done
-  inf "请放行端口 ${port}/$(mode_proto "$modev")"
+  inf "请确保防火墙已放行端口 ${port}/$(mode_proto "$modev")"
 }
 
 # ── 入站列表/增删改 ──
@@ -648,7 +648,7 @@ menu_add() {
   addr=$(listen_addr "$(cur_listen)")
   tag="ss-$port"
   while :; do
-    ask t "备注${D}(q=返回)${N}" "$tag"
+    ask t "备注${D}（q=返回）${N}" "$tag"
     [ -z "$t" ] && t="$tag"
     is_q "$t" && return
     if [[ $t =~ [[:space:]] ]]; then bad "备注不能包含空白"; continue; fi
@@ -720,7 +720,7 @@ menu_edit() {
         cfg_commit "$new" && { modev=$nm; ok "已更新传输模式"; }
         ;;
       5)
-        ask nt "新备注${D}(q=返回)${N}" "$tag"
+        ask nt "新备注${D}（q=返回）${N}" "$tag"
         [ -z "$nt" ] && continue
         is_q "$nt" && continue
         if [[ $nt =~ [[:space:]] ]]; then err "备注不能包含空白"; continue; fi
@@ -732,7 +732,7 @@ menu_edit() {
         cfg_commit "$new" && { tag=$nt; ok "已更新备注"; }
         ;;
       0) break ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
   show_link "$tag"
@@ -743,7 +743,7 @@ menu_del() {
   screen "删除入站"
   pick_tag || return
   tag=$PICKED
-  yn "确认删除入站 $tag?" n || return
+  yn "确认删除入站 $tag？" n || return
   new=$(jq --arg t "$tag" '.servers |= map(select(.remarks != $t))' "$CFG")
   cfg_commit "$new" && ok "已删除"
 }
@@ -759,29 +759,29 @@ menu_net() {
     new=$(jq -r '.fast_open // false' "$CFG" 2>/dev/null)
     row "TCP Fast Open" "$([ "$new" = true ] && echo 开启 || echo 关闭)"
     item 1 "监听模式"
-    item 2 "分享主机 (域名/IP)"
+    item 2 "分享主机（域名/IP）"
     item 3 "TCP Fast Open"
     sel c
     case $c in
       1) choose t "监听模式" "双栈" "仅 IPv4" "仅 IPv6" && set_listen "${LM[$((t - 1))]}" ;;
       2)
-        ask h "分享主机${D}(- 自动，q=返回)${N}" "$old"
+        ask h "分享主机${D}（- 自动，q=返回）${N}" "$old"
         is_q "$h" && continue
         [ "$h" = "$old" ] && continue
         if [ -z "$h" ] || [ "$h" = "-" ]; then
-          meta_update 'del(.host)' && ok "分享主机: 自动"
+          meta_update 'del(.host)' && ok "分享主机：自动"
         elif [[ $h =~ ^[A-Za-z0-9._:-]+$ ]]; then
-          meta_update --arg h "$h" '.host=$h' && ok "分享主机: $h"
+          meta_update --arg h "$h" '.host=$h' && ok "分享主机：$h"
         else
           err "主机名无效"
         fi
         ;;
       3)
         new=$(jq '.fast_open = (.fast_open != true)' "$CFG")
-        cfg_commit "$new" && ok "TCP Fast Open: $(jq -r 'if .fast_open==true then "开启" else "关闭" end' "$CFG")"
+        cfg_commit "$new" && ok "TCP Fast Open：$(jq -r 'if .fast_open==true then "开启" else "关闭" end' "$CFG")"
         ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -803,7 +803,7 @@ menu_svc() {
       3) reload ;;
       4) logs_live ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -813,7 +813,7 @@ menu_update() {
   screen "更新内核"
   tag=$(latest_ver) || { err "获取版本失败"; return 1; }
   refresh_ver
-  if [ "$VER" = "$tag" ]; then ok "已是最新 v$VER"; return 0; fi
+  if [ "$VER" = "$tag" ]; then ok "已是最新版本 v$VER"; return 0; fi
   dim "v${VER:-?} → v$tag"
   core_install "$tag" || return 1
   svc_write
@@ -824,7 +824,7 @@ menu_update() {
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
-  yn "确认卸载全部数据?" n || return
+  yn "确认卸载全部数据？" n || return
   if [ -f "$MARK" ]; then
     grep -qx user "$MARK" && rmuser=1
     grep -qx group "$MARK" && rmgroup=1
@@ -857,10 +857,10 @@ menu_uninstall() {
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
   for p in "/etc/systemd/system/$SVC.service" "/etc/init.d/$SVC" "$DIR" "/run/$SVC.pid" "$LOG_FILE"; do
-    [ -e "$p" ] && { warn "残留: $p"; left=1; }
+    [ -e "$p" ] && { warn "残留：$p"; left=1; }
   done
-  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户: $USR"; left=1; fi
-  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组: $USR"; left=1; fi
+  if [ $rmuser = 1 ] && id "$USR" >/dev/null 2>&1; then warn "残留用户：$USR"; left=1; fi
+  if [ $rmgroup = 1 ] && grep -q "^$USR:" /etc/group; then warn "残留用户组：$USR"; left=1; fi
   if [ $rmnft = 1 ] && nft_present; then warn "残留 nftables"; left=1; fi
   if [ $left = 0 ]; then ok "已卸载"; else err "有残留，请检查"; fi
   exit 0
@@ -1009,10 +1009,10 @@ relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
-    ask p "中转端口${D}($lbl，0=返回)${N}" "$d"
+    ask p "中转端口${D}（$lbl，0=返回）${N}" "$d"
     [ "$p" = 0 ] && return 1
     if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then
-      bad "端口 1-65535"; continue
+      bad "端口需为 1-65535"; continue
     fi
     p=$((10#$p))
     if [ "$kind" != udp ] && port_in_use "$p" tcp; then bad "TCP $p 已占用"; continue; fi
@@ -1173,16 +1173,16 @@ relay_add() {
   case $t in 1) kind=both ;; 2) kind=tcp ;; 3) kind=udp ;; esac
   relay_ask_port lp "$kind" 10000 || return
   while :; do
-    ask dip "目标 IP${D}(0=返回)${N}" ""
+    ask dip "目标 IP${D}（0=返回）${N}" ""
     [ "$dip" = 0 ] && return
     valid_ipv4 "$dip" && break
-    bad "IPv4 无效"
+    bad "IPv4 地址无效"
   done
   while :; do
-    ask dp "目标端口${D}(0=返回)${N}" ""
+    ask dp "目标端口${D}（0=返回）${N}" ""
     [ "$dp" = 0 ] && return
     if [[ $dp =~ ^[0-9]{1,5}$ ]] && [ "$((10#$dp))" -ge 1 ] && [ "$((10#$dp))" -le 65535 ]; then break; fi
-    bad "端口 1-65535"
+    bad "端口需为 1-65535"
   done
   dp=$((10#$dp))
   printf '%s %s %s %s\n' "$kind" "$lp" "$dip" "$dp" >> "$RELAY_CONF"
@@ -1190,7 +1190,7 @@ relay_add() {
     sed -i '$d' "$RELAY_CONF"
     return 1
   fi
-  ok "已添加: $lp/$kind → $dip:$dp"
+  ok "已添加：$lp/$kind → $dip:$dp"
 }
 
 relay_del() {
@@ -1203,7 +1203,7 @@ relay_del() {
     done < "$RELAY_CONF"
   fi
   [ ${#arr[@]} -gt 0 ] || { inf "暂无规则"; return 1; }
-  ask c "删除序号${D}(0=返回)${N}" 0
+  ask c "删除序号${D}（0=返回）${N}" 0
   [[ $c =~ ^[0-9]+$ ]] || { err "序号无效"; return 1; }
   c=$((10#$c))
   [ "$c" -eq 0 ] && return
@@ -1220,7 +1220,7 @@ relay_del() {
 }
 
 relay_clear() {
-  yn "确认清除全部中转规则?" n || return
+  yn "确认清除全部中转规则？" n || return
   : > "$RELAY_CONF"
   nft_apply
   ok "已清除"
@@ -1229,7 +1229,7 @@ relay_clear() {
 nft_uninstall() {
   local had=0
   nft_present && had=1
-  yn "确认卸载 nftables? 将清除防护与中转规则" n || return
+  yn "确认卸载 nftables？将清除防护与中转规则" n || return
   rm -f "$GUARD_MARK"
   : > "$RELAY_CONF"
   nft_svc_remove
@@ -1269,7 +1269,7 @@ menu_relay() {
       4) relay_clear ;;
       5) nft_uninstall ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1289,7 +1289,7 @@ menu_guard() {
       1) if cn_enabled; then cn_set 0; else cn_set 1; fi ;;
       2) menu_relay ;;
       0) return ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1324,16 +1324,16 @@ cn_fetch() {
     http=${resp##*__HTTP__}
     CN_CODE=$(printf '%s' "$resp" | grep -oE "$re" | head -n 1 | cut -d'"' -f4)
     if [ -n "$CN_CODE" ]; then CN_REASON=; return 0; fi
-    CN_REASON="无判定字段(HTTP $http)"
+    CN_REASON="无判定字段（HTTP $http）"
   done
   CN_CODE=
   return 1
 }
 
 cn_row() {
-  if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
-  elif [ "$2" = CN ]; then err "$1: 送中 · CN"
-  else ok "$1: 正常 · $2"; fi
+  if [ -z "$2" ]; then warn "$1：获取失败${3:+ · $3}"
+  elif [ "$2" = CN ]; then err "$1：送中 · CN"
+  else ok "$1：正常 · $2"; fi
 }
 
 menu_check() {
@@ -1341,7 +1341,7 @@ menu_check() {
   screen "送中检测"
   choose t "检测出口" "IPv4" "IPv6" || return
   [ "$t" = 1 ] && fam=-4 || fam=-6
-  if [ "$fam" = -6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$fam" = -6 ] && ! has_v6_global; then err "系统未启用全局 IPv6"; return; fi
   dim "检测中…"
   cn_fetch "$fam" google; g=$CN_CODE; gr=$CN_REASON
   cn_fetch "$fam" meta;   m=$CN_CODE; mr=$CN_REASON
@@ -1383,7 +1383,7 @@ menu_main() {
         5) menu_guard ;;
         6) menu_uninstall ;;
         0) exit 0 ;;
-        *) err "无效" ;;
+        *) err "无效选择" ;;
       esac
       continue
     fi
@@ -1410,7 +1410,7 @@ menu_main() {
       9) menu_guard ;;
       10) menu_uninstall ;;
       0) exit 0 ;;
-      *) err "无效" ;;
+      *) err "无效选择" ;;
     esac
   done
 }
@@ -1418,12 +1418,12 @@ menu_main() {
 main() {
   local fresh=0
   trap on_int INT
-  [ -t 0 ] || { echo "请在终端中运行: bash shadowsocks.sh"; exit 1; }
+  [ -t 0 ] || { echo "请在终端中运行：bash shadowsocks.sh"; exit 1; }
   detect
   if [ ! -x "$BIN" ]; then
     fresh=1
     screen "安装内核"
-    yn "未安装 Shadowsocks-rust，是否安装?" y || exit 0
+    yn "未安装 Shadowsocks-rust，是否安装？" y || exit 0
   fi
   deps
   ensure_user

@@ -3,7 +3,7 @@
 
 if [ -z "${BASH_VERSION:-}" ]; then
   if [ ! -t 0 ] && [ ! -f "$0" ]; then
-    echo "[错误] 请勿通过管道直接执行，请使用 bash <(curl -fsSL ...) 运行" >&2
+    echo "[错误] 请勿通过管道直接执行，请先下载脚本后使用 bash 运行" >&2
     exit 1
   fi
   if [ -f /etc/alpine-release ] && ! command -v bash >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
@@ -258,7 +258,7 @@ init_runtime() {
 
 check_root() {
   [[ ${EUID:-$(id -u)} -eq 0 ]] || {
-    err "请使用 root 用户运行此脚本！"
+    err "请以 root 身份运行此脚本。"
     exit 1
   }
 }
@@ -279,7 +279,7 @@ check_os() {
   if [[ $OS_ID == debian || $OS_ID == ubuntu || " $os_like " == *" debian "* || " $os_like " == *" ubuntu "* ]] \
     && command -v apt-get >/dev/null 2>&1; then
     if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
-      err "检测到 ${OS_NAME}，但当前环境未运行 systemd (PID 1)，无法托管后台服务！"
+      err "检测到 ${OS_NAME}，但当前环境未运行 systemd（PID 1），无法托管后台服务！"
       exit 1
     fi
     OS_TYPE="debian"
@@ -287,14 +287,14 @@ check_os() {
   elif [[ $OS_ID == alpine || " $os_like " == *" alpine "* ]] \
     && command -v apk >/dev/null 2>&1; then
     if ! command -v rc-service >/dev/null 2>&1; then
-      err "检测到 Alpine 系统，但缺少 OpenRC (rc-service)，无法托管后台服务！"
+      err "检测到 Alpine 系统，但缺少 OpenRC（rc-service），无法托管后台服务！"
       exit 1
     fi
     OS_TYPE="alpine"
     SERVICE_PATH="/etc/init.d/cliproxy"
     [[ -d /run/openrc ]] || warn "未检测到 /run/openrc，容器环境可能无法启动 OpenRC 服务"
   else
-    err "不支持当前系统 (${OS_NAME})，仅支持 Debian / Ubuntu (systemd) 与 Alpine (OpenRC)！"
+    err "不支持当前系统（${OS_NAME}），仅支持 Debian / Ubuntu（systemd）与 Alpine（OpenRC）！"
     exit 1
   fi
 
@@ -1090,12 +1090,12 @@ verify_binary_compat() {
   }
   out=$(_run_with_timeout 3 "$bin" --help) || rc=$?
   if ((rc == 124 || rc == 126 || rc == 127 || rc >= 128)); then
-    err "二进制兼容性预检失败 (exit=${rc})："
+    err "二进制兼容性预检失败（exit=${rc}）："
     [[ -n $out ]] && printf '  %s\n' "$out" | head -n 5 >&2
     return 1
   fi
   if ((rc != 0)) && [[ $out != *"Usage"* && $out != *"config"* && $out != *"CLIProxyAPI"* && $out != *"flag"* ]]; then
-    err "二进制预检异常输出 (exit=${rc})："
+    err "二进制预检异常输出（exit=${rc}）："
     [[ -n $out ]] && printf '  %s\n' "$out" | head -n 5 >&2
     return 1
   fi
@@ -1114,7 +1114,7 @@ fetch_release_info() {
       arch_a="aarch64"
       ;;
     *)
-      err "不支持的系统架构: $(uname -m)"
+      err "不支持的系统架构：$(uname -m)"
       return 1
       ;;
   esac
@@ -1226,12 +1226,12 @@ install_release_binary() {
   ext_dir="${dl_dir}/extract"
   ensure_work_dirs
 
-  info "正在下载官方程序包 (v${LATEST_VER})…"
+  info "正在下载官方程序包（v${LATEST_VER}）…"
   for url in "${CANDIDATE_URLS[@]}"; do
     found=""
     actual_sha=""
     if ((IS_MUSL == 1)) && [[ $url != *"_no-plugin"* ]]; then
-      warn "未命中 musl (_no-plugin) 程序包，正在尝试兼容包: ${url##*/}"
+      warn "未命中 musl（_no-plugin）程序包，正在尝试兼容包：${url##*/}"
     fi
     rm -rf "$ext_dir" && mkdir -p "$ext_dir"
     curl -fsSL --connect-timeout 10 --max-time 180 -o "${dl_dir}/pkg.tar.gz" "$url" 2>/dev/null || continue
@@ -1240,7 +1240,7 @@ install_release_binary() {
     if [[ -n $expected_sha ]]; then
       actual_sha=$(sha256sum "${dl_dir}/pkg.tar.gz" 2>/dev/null | awk '{print tolower($1)}')
       if [[ $actual_sha != "$expected_sha" ]]; then
-        warn "SHA256 校验未通过 (${url##*/})，尝试下一候选地址…"
+        warn "SHA256 校验未通过（${url##*/}），尝试下一候选地址…"
         rm -f "${dl_dir}/pkg.tar.gz"
         continue
       fi
@@ -1296,7 +1296,7 @@ install_release_binary() {
   bin_ver=$(parse_binary_version "$BIN_PATH" 2>/dev/null || true)
   save_local_version "${bin_ver:-$LATEST_VER}"
   rm -rf "$dl_dir"
-  ok "主程序安装完成 ($(fmt_ver "$(get_local_version)"))"
+  ok "主程序安装完成（$(fmt_ver "$(get_local_version)")）"
 }
 
 sort_backups_desc() {
@@ -1357,10 +1357,10 @@ deploy() {
   title "安装与配置向导"
 
   if [[ -x $BIN_PATH && -f $CONFIG_PATH ]]; then
-    warn "检测到已安装 CLIProxyAPI ($(fmt_ver "$(get_local_version)"))"
+    warn "检测到已安装 CLIProxyAPI（$(fmt_ver "$(get_local_version)")）"
     echo
-    printf "    ${C}[1]${N}  平滑升级 ${D}(保留现有配置、API Key 与凭据)${N}\n"
-    printf "    ${C}[2]${N}  重新配置 ${D}(先创建备份，再重设密钥与反代域名)${N}\n"
+    printf "    ${C}[1]${N}  平滑升级 ${D}（保留现有配置、API Key 与凭据）${N}\n"
+    printf "    ${C}[2]${N}  重新配置 ${D}（先创建备份，再重设密钥与反代域名）${N}\n"
     printf "    ${D}[0]  返回主菜单${N}\n"
     while true; do
       prompt_key || return
@@ -1396,12 +1396,12 @@ deploy() {
   old_domain=$(get_domain)
 
   ui_step 1 3 "安全凭据配置"
-  info "安全策略: 强制绑定本地回环 ${Y}http://${LISTEN_ADDR}${N}（公网不可直连）"
+  info "安全策略：强制绑定本地回环 ${Y}http://${LISTEN_ADDR}${N}（公网不可直连）"
   ((key_is_hashed == 1)) && warn "检测到原管理密钥已 bcrypt 加密存储；直接回车将重置为下方新生成的密钥"
 
   default_mgmt="${old_key:-cpa_$(gen_random_secret 12)}"
   while true; do
-    ask "管理面板密钥 (secret-key)" "$default_mgmt" || return 1
+    ask "管理面板密钥（secret-key）" "$default_mgmt" || return 1
     SECRET_KEY="$REPLY"
     if [[ $SECRET_KEY =~ [[:cntrl:]] ]]; then
       err "密钥不能包含控制字符，请重新输入！"
@@ -1423,7 +1423,7 @@ deploy() {
   if [[ -z $CLIENT_KEYS ]]; then
     default_api=$(gen_api_key)
     while true; do
-      ask "客户端访问密钥 (access.api-keys)" "$default_api" || return 1
+      ask "客户端访问密钥（access.api-keys）" "$default_api" || return 1
       raw_client_key="$REPLY"
       if [[ $raw_client_key =~ [[:cntrl:]] || -z ${raw_client_key//[[:space:]]/} ]]; then
         err "客户端密钥不能为空或包含控制字符！"
@@ -1436,7 +1436,7 @@ deploy() {
 
   ui_step 2 3 "反代域名配置"
   while true; do
-    ask "反代域名 (如 api.example.com，留空跳过${old_domain:+，输入 - 清除})" "$old_domain" || return 1
+    ask "反代域名（如 api.example.com，留空跳过${old_domain:+，输入 - 清除}）" "$old_domain" || return 1
     raw_domain="$REPLY"
     if [[ $raw_domain == "-" ]]; then
       PROXY_DOMAIN=""
@@ -1484,7 +1484,7 @@ deploy() {
   title "部署完成"
   ui_kv "当前版本" "$(fmt_ver "$(get_local_version)")（${OS_NAME}）"
   ui_kv "运行状态" "$(fmt_status)"
-  ui_kv "本地监听" "${Y}http://${LISTEN_ADDR}${N} ${G}(公网已隔离)${N}"
+  ui_kv "本地监听" "${Y}http://${LISTEN_ADDR}${N} ${G}（公网已隔离）${N}"
   if [[ -n $PROXY_DOMAIN ]]; then
     ui_kv "反代域名" "${C}https://${PROXY_DOMAIN}${N}"
   else
@@ -1552,7 +1552,7 @@ upgrade_lossless() {
       LOCAL_VER=""
     fi
     if restart_cliproxy; then
-      ok "已安全回滚至旧版本 ($(fmt_ver "$(get_local_version)"))"
+      ok "已安全回滚至旧版本（$(fmt_ver "$(get_local_version)")）"
     else
       err "回滚后启动仍失败，请通过 [3 运行日志] 排查！"
     fi
@@ -1561,7 +1561,7 @@ upgrade_lossless() {
   fi
 
   prune_old_backups "config_auto_*" "cli-proxy-api_auto_*"
-  ok "平滑升级成功：$(fmt_ver "$prev_ver") -> $(fmt_ver "$(get_local_version)")"
+  ok "平滑升级成功：$(fmt_ver "$prev_ver") → $(fmt_ver "$(get_local_version)")"
   pause
 }
 
@@ -1593,7 +1593,7 @@ rollback_menu() {
   ask_c "请选择要回滚的备份编号 [0-${#list[@]}]" "" || return 0
   choice="$REPLY"
   if [[ ! $choice =~ ^[0-9]+$ ]] || ((10#$choice < 1 || 10#$choice > ${#list[@]})); then
-    err "编号无效！"
+    err "编号无效"
     pause
     return 1
   fi
@@ -1616,7 +1616,7 @@ rollback_menu() {
       rm -f "$VERSION_FILE"
       LOCAL_VER=""
     fi
-    ok "已成功回滚至 $(fmt_ver "$(get_local_version)")！"
+    ok "已回滚至 $(fmt_ver "$(get_local_version)")"
   else
     err "回滚后启动失败，请检查运行日志！"
   fi
@@ -1703,23 +1703,23 @@ view_status() {
   allow_rem=$(parse_yaml_val "allow-remote" "management")
   key_cnt=$(api_key_count)
   if ((key_cnt > 0)); then
-    key_badge="${G}已配置 (${key_cnt} 个)${N}"
+    key_badge="${G}已配置（${key_cnt} 个）${N}"
   else
-    key_badge="${R}未配置 (若公网反代存在开放风险！)${N}"
+    key_badge="${R}未配置（公网反代存在开放风险）${N}"
   fi
 
   ui_kv "系统环境" "${OS_NAME}"
   ui_kv "当前版本" "$(fmt_ver "$(get_local_version)")"
   ui_kv "运行状态" "$(fmt_status)"
   ui_kv "开机自启" "$auto_lbl"
-  ui_kv "监听地址" "${Y}${LISTEN_ADDR}${N} ${G}(仅限本机回环)${N}"
+  ui_kv "监听地址" "${Y}${LISTEN_ADDR}${N} ${G}（仅限本机回环）${N}"
   ui_kv "反代域名" "${cur_domain:+${C}https://${cur_domain}${N}}${cur_domain:-${D}未设置${N}}"
   ui_kv "客户端 Key" "$key_badge"
   ui_kv "远程管理" "${allow_rem:-未配置}"
-  ui_kv "授权凭据" "${G}$(auth_file_count)${N} 个 ${D}(${AUTH_DIR})${N}"
+  ui_kv "授权凭据" "${G}$(auth_file_count)${N} 个 ${D}（${AUTH_DIR}）${N}"
   ui_kv "配置文件" "${CONFIG_PATH}"
   echo
-  printf "  ${B}本地端口监听检测:${N}\n"
+  printf "  ${B}本地端口监听检测：${N}\n"
 
   local sock_out=""
   if command -v ss >/dev/null 2>&1; then
@@ -1731,9 +1731,9 @@ view_status() {
   if [[ -n $sock_out ]]; then
     printf '%s\n' "$sock_out" | sed 's/^/  /'
   elif curl -sS --max-time 1 -o /dev/null "http://${LISTEN_ADDR}/" 2>/dev/null; then
-    printf "  ${G}tcp  LISTEN  %s${N} ${D}(HTTP 探测可达)${N}\n" "$LISTEN_ADDR"
+    printf "  ${G}tcp  LISTEN  %s${N} ${D}（HTTP 探测可达）${N}\n" "$LISTEN_ADDR"
   else
-    printf "  ${D}(当前未检测到监听端口)${N}\n"
+    printf "  ${D}（当前未检测到监听端口）${N}\n"
   fi
   pause
 }
@@ -1744,7 +1744,7 @@ view_logs() {
     pause
     return 1
   fi
-  title "运行日志 (最近 50 条)"
+  title "运行日志（最近 50 条）"
   local out=""
   if [[ $OS_TYPE == alpine ]]; then
     [[ -f $LOG_FILE ]] || (umask 037 && : >"$LOG_FILE")
@@ -1762,7 +1762,7 @@ view_logs() {
   printf "  ${C}[f]${N} 进入实时跟踪模式   ${D}[任意键] 返回${N}\n"
   prompt_key || return 0
   if [[ $REPLY =~ ^[fF]$ ]]; then
-    title "实时运行日志 (按 Ctrl+C 结束跟踪)"
+    title "实时运行日志（按 Ctrl+C 结束跟踪）"
     trap 'echo ""' INT
     if [[ $OS_TYPE == alpine ]]; then
       tail -n 30 -f "$LOG_FILE" || true
@@ -1825,7 +1825,7 @@ config_manage() {
         ui_kv "Claude" "${C}${base_url}/v1/messages${N}"
         ui_kv "Gemini" "${C}${base_url}/v1beta/models${N}"
         echo
-        printf "  ${B}客户端 API Keys (access.api-keys):${N}\n"
+        printf "  ${B}客户端 API Keys（access.api-keys）：${N}\n"
         if [[ -n $keys_raw ]]; then
           local i=1 k
           while IFS= read -r k; do
@@ -1901,7 +1901,7 @@ config_manage() {
         echo
         local def_mk new_mk mgmt_sec="management"
         def_mk="cpa_$(gen_random_secret 12)"
-        ask "请输入新的管理后台密钥 (secret-key)" "$def_mk" || continue
+        ask "请输入新的管理后台密钥（secret-key）" "$def_mk" || continue
         new_mk="$REPLY"
         if [[ $new_mk =~ [[:cntrl:]] || -z ${new_mk//[[:space:]]/} ]]; then
           toast_fn=err; toast_msg="管理密钥不能为空或包含控制字符"
@@ -2057,7 +2057,7 @@ backup_manage() {
         fi
         ;;
       5)
-        title "备份列表 (${BACKUP_DIR})"
+        title "备份列表（${BACKUP_DIR}）"
         local list_all=() f sz
         if [[ -d $BACKUP_DIR ]]; then
           mapfile -t list_all < <(find "$BACKUP_DIR" -maxdepth 1 -type f 2>/dev/null | sort_backups_desc)
@@ -2095,11 +2095,11 @@ proxy_guide() {
   title "域名反向代理配置指引"
   local cur_domain raw_domain new_domain
   cur_domain=$(get_domain)
-  ui_kv "本地上游" "${Y}http://${LISTEN_ADDR}${N} ${G}(仅本机可访问)${N}"
+  ui_kv "本地上游" "${Y}http://${LISTEN_ADDR}${N} ${G}（仅本机可访问）${N}"
   ui_kv "当前域名" "${cur_domain:-${D}未设置${N}}"
   echo
   while true; do
-    ask "输入/更新反代域名 (回车保持${cur_domain:+ [${cur_domain}]，输入 - 清除})" "" || break
+    ask "输入/更新反代域名（回车保持${cur_domain:+ [${cur_domain}]，输入 - 清除}）" "" || break
     raw_domain="$REPLY"
     [[ -z $raw_domain ]] && break
     if [[ $raw_domain == "-" ]]; then
@@ -2112,7 +2112,7 @@ proxy_guide() {
       ensure_work_dirs
       (umask 077 && printf '%s\n' "$new_domain" >"$DOMAIN_FILE")
       cur_domain="$new_domain"
-      ok "反代域名已更新: ${cur_domain}"
+      ok "反代域名已更新：${cur_domain}"
       break
     else
       err "域名格式无效（需为合法公网域名，不支持纯 IP 或 localhost）！"
@@ -2121,7 +2121,7 @@ proxy_guide() {
 
   local d="${cur_domain:-api.example.com}"
   echo
-  printf "  ${C}▸${N} ${B}方案 A：Caddy 配置 (/etc/caddy/Caddyfile)${N}\n"
+  printf "  ${C}▸${N} ${B}方案 A：Caddy 配置（/etc/caddy/Caddyfile）${N}\n"
   cat <<CADDY
 ${d} {
     # 可选安全加固：限制管理面板与管理 API 仅指定 IP 访问（默认示例仅允许本机）
@@ -2138,7 +2138,7 @@ ${d} {
 CADDY
 
   echo
-  printf "  ${C}▸${N} ${B}方案 B：Nginx 配置 (支持 SSE 流式输出与 WebSocket)${N}\n"
+  printf "  ${C}▸${N} ${B}方案 B：Nginx 配置（支持 SSE 流式输出与 WebSocket）${N}\n"
   cat <<NGINX
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -2224,7 +2224,7 @@ uninstall_cliproxy() {
       rm -rf "$WORK_DIR"
       ok "已彻底卸载并清理全部凭据。"
     else
-      ok "已卸载程序，授权凭据已保留于: ${AUTH_DIR}"
+      ok "已卸载程序，授权凭据保留在：${AUTH_DIR}"
     fi
   else
     rm -rf "$WORK_DIR" 2>/dev/null || true
@@ -2267,7 +2267,7 @@ header() {
   if [[ -n $v_lbl ]]; then printf "  ${D}%s${N}" "$v_lbl"; fi
   printf " ${C}%s${N}\n" "$(_repeat_ch '─' "$fill")"
 
-  printf "${C}│${N}  ${D}%s · %s · 域名: %s${N}\n" "$LISTEN_ADDR" "${OS_SHORT:-$OS_NAME}" "$dom_lbl"
+  printf "${C}│${N}  ${D}%s · %s · 域名：%s${N}\n" "$LISTEN_ADDR" "${OS_SHORT:-$OS_NAME}" "$dom_lbl"
   printf "${C}│${N}  ${D}凭据 %s 个 · %s · 自启 %s${N}\n" "$auth_cnt" "$key_lbl" "$auto_lbl"
   printf "${C}╰%s${N}\n\n" "$(_repeat_ch '─' $((UI_W - 1)))"
 }
@@ -2285,7 +2285,7 @@ bye() {
 
 main() {
   [[ -t 0 ]] || {
-    echo "[错误] 请勿通过管道直接执行，请使用 bash <(curl -fsSL ...) 运行" >&2
+    echo "[错误] 请勿通过管道直接执行，请先下载脚本后使用 bash 运行" >&2
     exit 1
   }
   init_runtime
