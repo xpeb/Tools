@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# ──────────────────────────────────────────────────────────────
 # snell.sh · Snell Server 管理脚本 (root)
-#
-# Snell v6 / v5 · PSK/mode/DNS/egress-interface · systemd/OpenRC
-# 目录 /usr/local/etc/snell/
-# 官方下载 https://dl.nssurge.com/snell/ (二进制依赖 glibc)
-# Alpine 用 gcompat；v5 官方包为 UPX 压缩，安装时自动解包
-# ──────────────────────────────────────────────────────────────
 
-# 缺少 bash 时自动安装并重执行
 if [ -z "${BASH_VERSION:-}" ]; then
   command -v apk >/dev/null 2>&1 && apk add --no-cache bash >/dev/null 2>&1
   command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"
@@ -24,7 +16,7 @@ DIR=/usr/local/etc/snell
 BIN=$DIR/snell-server
 CFG=$DIR/snell-server.conf
 META=$DIR/meta.json
-MARK=$DIR/.created           # 脚本创建的用户/组标记
+MARK=$DIR/.created
 LOG_FILE=/run/$SVC.log
 RELAY_CONF=$DIR/relay.conf
 RELAY_NFT=$DIR/relay.nft
@@ -36,8 +28,8 @@ NFT_TABLE=${SVC}_relay
 GUARD_TABLE=${SVC}_guard
 NFT_SVC=$SVC-relay
 DEFAULT_PORT=6160
-VER6=6.0.0                   # 最新 v6 (beta)，默认
-VER5=5.0.1                   # 稳定 v5
+VER6=6.0.0
+VER5=5.0.1
 
 PM=; INIT=; ARCH=; IP4=; IP6=; IPDONE=; HRS=; BUF=
 VER=; LISTEN=; PSK=; MODE=; DNS=; DIP=; EGRESS=; LMODE=; PORT=
@@ -52,33 +44,29 @@ fi
 cls()  { printf '\033[H\033[2J'; }
 mkhr() { local i; HRS=; for ((i=0; i<$1; i++)); do HRS+=─; done; }
 hr()   { printf '%s%s%s\n' "$D" "$HRS" "$N"; }
-# 结果暂存，下次清屏显示
 say()  { printf '%s\n' "$*"; BUF+="$*"$'\n'; }
 rule() { say "$D$HRS$N"; }
 ok()   { say "$G✓$N $*"; }
 err()  { say "$R✗$N $*"; }
 warn() { say "$Y!$N $*"; }
-dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }   # 过程提示（不入结果区）
+dim()  { printf '%s%s%s\n' "$D" "$*" "$N"; }
 inf()  { say "$(dim "$@")"; }
-row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }   # 键值行（不入结果区）
-kv()   { say "$(row "$@")"; }                            # 同上，入结果区
-bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }   # 校验提示（不入结果区）
+row()  { printf '%s%s%s: %s\n' "$D" "$1" "$N" "$2"; }
+kv()   { say "$(row "$@")"; }
+bad()  { printf '%s✗%s %s\n' "$R" "$N" "$*" >&2; }
 on_int() { echo; exit 0; }
 
-# 菜单项: item 序号 名称 [颜色]
 item() {
   if [ -n "${3:-}" ]; then printf '%s%s %s%s\n' "$3" "$1" "$2" "$N"
   else printf '%s%s%s %s\n' "$C" "$1" "$N" "$2"; fi
 }
 
-# 输入: ask 变量 提示 [默认]
 ask() {
   local _d=${3:-} _r
   read -r -p "${C}›${N} $2${_d:+ ${D}[$_d]${N}}: " _r || { echo; exit 0; }
   printf -v "$1" '%s' "${_r:-$_d}"
 }
 
-# 确认: yn 提示 [y|n]
 yn() {
   local d=${2:-y} r h
   [ "$d" = y ] && h='Y/n' || h='y/N'
@@ -86,7 +74,6 @@ yn() {
   r=${r:-$d}; [[ $r == [Yy]* ]]
 }
 
-# 选择: choose 变量 标题 选项... (0 返回)
 choose() {
   local __v=$1 __t=$2 __i=1 __c __o; shift 2
   dim "$__t"
@@ -95,18 +82,15 @@ choose() {
   while :; do
     ask __c "选择" 0
     if ! [[ $__c =~ ^[0-9]{1,4}$ ]]; then bad "无效"; continue; fi
-    __c=$((10#$__c))                       # 避免八进制
+    __c=$((10#$__c))
     if [ "$__c" -gt "$#" ]; then bad "无效"; continue; fi
     [ "$__c" -eq 0 ] && return 1
     printf -v "$__v" '%s' "$__c"; return 0
   done
 }
 
-# 页脚输入: sel 变量 [末项]
 sel() { item 0 "${2:-返回}"; ask "$1" "选择" 0; }
 
-# 页头: screen [标题]
-# 显示上次结果 (BUF)
 screen() {
   local w=5 cnt notice=$BUF
   BUF=
@@ -151,7 +135,6 @@ detect() {
   esac
 }
 
-# 安装依赖: pkg 包名...
 pkg() {
   if [ "$PM" = apt ]; then apt-get update -qq && apt-get install -y -qq "$@"
   else apk add --no-cache "$@"; fi >/dev/null 2>&1
@@ -160,12 +143,12 @@ pkg() {
 deps() {
   local c need=0 pk=(curl jq unzip openssl ca-certificates iproute2)
   for c in curl jq unzip openssl; do command -v "$c" >/dev/null 2>&1 || need=1; done
-  ip -V 2>&1 | grep -q iproute2 || need=1      # busybox ip 不支持 route get
+  ip -V 2>&1 | grep -q iproute2 || need=1
   if [ "$PM" = apt ]; then
-    pk+=(libstdc++6 upx-ucl)                   # Snell 二进制依赖 / UPX 解包
+    pk+=(libstdc++6 upx-ucl)
     command -v upx >/dev/null 2>&1 || need=1
   else
-    pk+=(gcompat libstdc++ libgcc upx)         # glibc 兼容层 / UPX 解包
+    pk+=(gcompat libstdc++ libgcc upx)
     apk info -e gcompat >/dev/null 2>&1 || need=1
     command -v upx >/dev/null 2>&1 || need=1
     pk+=(libcap-utils)
@@ -179,8 +162,6 @@ deps() {
 # /proc 大小恒为 0，按内容判断
 has_v6_global() { awk '$4=="00"{f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null; }
 
-# 公网 IP → IP4 / IP6
-# 探测公网 IP: pub_ip 4|6 正则 URL...
 pub_ip() {
   local f=$1 re=$2 u ip; shift 2
   for u; do
@@ -196,16 +177,14 @@ get_ip() {
   IPDONE=1
 }
 
-# 版本: v6.0.0 / v5.0.1
 parse_ver() { awk '{for(i=1;i<=NF;i++) if($i ~ /^v[0-9]+\.[0-9]+/){sub(/^v/,"",$i); print $i; exit}}'; }
 refresh_ver() { VER=$("$BIN" -v 2>&1 | parse_ver); }
 is_v6() { [ "${VER%%.*}" -ge 6 ] 2>/dev/null; }
 
 # ── 用户/权限 ──
-# 创建系统用户并记录标记
 ensure_user() {
   local made_user=0 made_group=0 parent=${DIR%/*}
-  [ -d "$parent" ] || install -d -m 755 "$parent"   # umask 077 下需显式 755
+  [ -d "$parent" ] || install -d -m 755 "$parent"
   mkdir -p "$DIR"
   id "$USR" >/dev/null 2>&1 && return 0
   if [ "$PM" = apt ]; then
@@ -221,7 +200,6 @@ ensure_user() {
   return 0
 }
 
-# 配置归 root:$USR (组只读)；meta 仅 root
 fix_perms() {
   local f
   id "$USR" >/dev/null 2>&1 || return 0
@@ -229,7 +207,6 @@ fix_perms() {
   chown root:"$USR" "$DIR" 2>/dev/null; chmod 750 "$DIR" 2>/dev/null
   if [ -f "$CFG" ]; then chown root:"$USR" "$CFG"; chmod 640 "$CFG"; fi
   if [ -f "$META" ]; then chown root:root "$META"; chmod 600 "$META"; fi
-  # chown 会清除 capability，仅属主不符时执行
   if [ -f "$BIN" ]; then
     [ "$(stat -c %U:%G "$BIN")" = root:root ] || chown root:root "$BIN"
     chmod 755 "$BIN"
@@ -237,10 +214,7 @@ fix_perms() {
   set_cap
 }
 
-# OpenRC 由 start-stop-daemon（init 脚本 --capabilities）注入 ambient caps。
-# Snell 为 glibc 动态二进制，经 gcompat 解释器加载；给文件本身 setcap
-# 反而会与 gcompat 冲突导致 capabilities 失效（低端口 / egress-interface
-# 报 permission denied）。因此这里只需清除可能残留的文件 capabilities。
+# OpenRC 由 start-stop-daemon 注入 ambient caps（gcompat 下文件 setcap 无效）
 set_cap() {
   [ "$INIT" = openrc ] || return 0
   [ -f "$BIN" ] || return 0
@@ -307,7 +281,7 @@ EOF
   fi
 }
 
-svc() {   # svc start|stop|restart (静默)
+svc() {
   if [ "$INIT" = systemd ]; then systemctl "$1" $SVC; else rc-service $SVC "$1"; fi >/dev/null 2>&1
 }
 
@@ -326,7 +300,6 @@ is_up() {
   else rc-service $SVC status 2>/dev/null | grep -q started; fi
 }
 
-# 实时日志 (Ctrl-C 返回)
 logs_live() {
   dim "日志中，Ctrl-C 返回"
   trap ':' INT
@@ -339,7 +312,6 @@ logs_live() {
   trap on_int INT
 }
 
-# 重启并确认状态
 reload() {
   if ! has_cfg; then
     if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
@@ -352,7 +324,6 @@ reload() {
 }
 
 # ── 安装 / 内核 ──
-# 下载并校验: snell_fetch 版本 目录
 snell_fetch() {
   local v=$1 dir=$2 url got bin
   if [ "$v" = "$VER6" ] && [ "$ARCH" = armv7l ]; then err "v$v 不支持 armv7l"; return 1; fi
@@ -362,8 +333,7 @@ snell_fetch() {
   unzip -q -o "$dir/s.zip" -d "$dir/s" || { err "解压失败"; return 1; }
   bin=$dir/s/snell-server
   [ -f "$bin" ] || { err "压缩包内容异常"; return 1; }
-  # v5 官方二进制为 UPX 压缩的 glibc static-pie，Alpine(musl) 无法直接执行
-  # 解包为标准动态 ELF 后 gcompat 即可运行
+  # v5 为 UPX 压缩的 glibc static-pie，解包后 gcompat 可运行
   if command -v upx >/dev/null 2>&1 && upx -t "$bin" >/dev/null 2>&1; then
     dim "解包 UPX …"
     upx -d -q "$bin" >/dev/null 2>&1 || { err "UPX 解包失败"; return 1; }
@@ -373,7 +343,6 @@ snell_fetch() {
   [ "$got" = "$v" ] || { err "二进制版本不匹配: ${got:-无法运行}"; return 1; }
 }
 
-# 安装内核: snell_install 版本
 snell_install() {
   local v=$1 tmp rc=1
   [ -n "$v" ] || { err "版本为空"; return 1; }
@@ -398,7 +367,7 @@ meta_set() {
   else rm -f "$META.tmp"; return 1; fi
 }
 
-conf_get() {   # 读取 [snell-server] 键值
+conf_get() {
   [ -f "$CFG" ] || return 0
   awk -F= -v k="$1" '
     /^\[/ { s = ($0 ~ /^\[snell-server\]/); next }
@@ -428,7 +397,6 @@ cfg_load() {
 
 listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) echo "双栈" ;; esac; }
 
-# 按版本生成 listen: listen_value 模式 端口
 listen_value() {
   local mode=$1 p=$2
   if is_v6; then
@@ -496,7 +464,7 @@ valid_dns() {
 valid_iface() { [[ $1 =~ ^[A-Za-z0-9._:-]{1,15}$ ]] && ip link show dev "$1" >/dev/null 2>&1; }
 
 # ── 端口 ──
-port_used() {   # port_used 端口 [tcp|udp]
+port_used() {
   local h; h=$(printf ':%04X' "$1")
   if [ "${2:-tcp}" = udp ]; then
     cat /proc/net/udp /proc/net/udp6 2>/dev/null | awk -v h="$h" 'substr($2,length($2)-4)==h {f=1} END{exit !f}'
@@ -505,15 +473,13 @@ port_used() {   # port_used 端口 [tcp|udp]
   fi
 }
 
-port_busy() {   # 返回 0=占用；$2 非空则静默
+port_busy() {
   local p=$1 q=${2:-}
   if port_used "$p" tcp; then [ -n "$q" ] || bad "TCP $p 已占用"; return 0; fi
-  # v5 的 QUIC Proxy 同时监听 UDP
   if ! is_v6 && port_used "$p" udp; then [ -n "$q" ] || bad "UDP $p 已占用"; return 0; fi
   return 1
 }
 
-# 询问端口: ask_port 变量 默认端口 (占用则随机；0 返回)
 ask_port() {
   local p d=$2
   while port_busy "$d" q; do d=$(( RANDOM % 50000 + 10000 )); done
@@ -529,7 +495,7 @@ ask_port() {
   done
 }
 
-ask_new_port() {   # ask_new_port 变量 旧端口
+ask_new_port() {
   local p d=$2
   while :; do
     ask p "端口${D}(TCP，当前 $d，0=返回)${N}" "$d"
@@ -544,7 +510,6 @@ ask_new_port() {   # ask_new_port 变量 旧端口
 }
 
 # ── 配置展示 ──
-# 输出 Surge 节点配置
 show_link() {
   local hs=() h sfx line
   cfg_load
@@ -814,7 +779,6 @@ menu_update() {
   fi
 }
 
-# 彻底卸载并逐项检查
 menu_uninstall() {
   local rmuser=0 rmgroup=0 rmnft=0 left=0 p
   screen "卸载脚本"
@@ -841,7 +805,6 @@ menu_uninstall() {
   if [ $rmnft = 1 ]; then
     nft_pkg_remove || warn "卸载 nftables 失败"
   fi
-  # 用户/组 (仅脚本创建的)
   if [ $rmuser = 1 ]; then
     pkill -u "$USR" >/dev/null 2>&1
     pkill -9 -u "$USR" >/dev/null 2>&1
@@ -850,7 +813,6 @@ menu_uninstall() {
   if [ $rmgroup = 1 ]; then
     if [ "$PM" = apt ]; then groupdel "$USR" >/dev/null 2>&1; else delgroup "$USR" >/dev/null 2>&1; fi
   fi
-  # 检查
   for p in "$DIR" /etc/systemd/system/$SVC.service /etc/init.d/$SVC /run/$SVC.pid "$LOG_FILE"; do
     [ -e "$p" ] && { warn "残留 $p"; left=1; }
   done
@@ -907,7 +869,7 @@ nft_state() {
   else echo "已安装 · 无规则"; fi
 }
 
-fetch_file() {   # fetch_file 文件 URL...
+fetch_file() {
   local f=$1 t=$1.tmp u
   shift
   for u; do
@@ -930,7 +892,7 @@ guard_fetch_cn() {
   fi
 }
 
-guard_cn_elements() {   # nft 集合元素
+guard_cn_elements() {
   awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+[ \t\r]*$/ {
     if (n++) printf ",\n"
     printf "      %s", $1
@@ -949,7 +911,7 @@ guard_ports_summary() {
   printf '%s' "${s:-无}"
 }
 
-guard_refresh() {   # 端口变化后同步规则 (静默)
+guard_refresh() {
   [ -f "$GUARD_MARK" ] || return 0
   nft_present || return 0
   nft_apply >/dev/null 2>&1 || true
@@ -988,7 +950,7 @@ valid_ipv4() {
   for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
 }
 
-port_in_use() {   # port_in_use 端口 tcp|udp
+port_in_use() {
   local h; h=$(printf ':%04X' "$1")
   if [ "$2" = udp ]; then
     cat /proc/net/udp /proc/net/udp6 2>/dev/null | awk -v h="$h" 'substr($2,length($2)-4)==h {f=1} END{exit !f}'
@@ -997,7 +959,7 @@ port_in_use() {   # port_in_use 端口 tcp|udp
   fi
 }
 
-relay_ask_port() {   # relay_ask_port 变量 类型 默认
+relay_ask_port() {
   local __v=$1 kind=$2 d=$3 p lbl
   case $kind in tcp) lbl=TCP ;; udp) lbl=UDP ;; *) lbl=TCP+UDP ;; esac
   while :; do
@@ -1298,8 +1260,7 @@ curl_err_text() {
   esac
 }
 
-# 抓取出口判定码 → CN_CODE / CN_REASON
-cn_fetch() {   # cn_fetch -4|-6 google|meta
+cn_fetch() {
   local fam=$1 kind=$2 url resp rc http re ua
   if [ "$kind" = google ]; then
     ua=$CN_UA_CHROME; re='"GL":"[A-Z]{2}"'
@@ -1323,7 +1284,7 @@ cn_fetch() {   # cn_fetch -4|-6 google|meta
   return 1
 }
 
-cn_row() {   # 名称 判定码 失败原因
+cn_row() {
   if [ -z "$2" ]; then warn "$1: 获取失败${3:+ · $3}"
   elif [ "$2" = CN ]; then err "$1: 送中 · CN"
   else ok "$1: 正常 · $2"; fi
@@ -1355,7 +1316,6 @@ menu_check() {
 }
 
 # ── 主菜单 ──
-# 子操作结果需确认后返回
 pause() {
   [ -n "$BUF" ] || return 0
   local _
@@ -1434,7 +1394,6 @@ main() {
     cfg_init
     refresh_ver
     svc_write
-    # 启动时规范化现有配置，清理旧版本残留字段
     if [ -n "$VER" ] && has_cfg; then cfg_load; cfg_save; fi
   fi
   menu_main
