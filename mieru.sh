@@ -606,7 +606,7 @@ menu_add() {
   choose c "端口协议" "TCP" "UDP" || return
   case $c in 1) proto=TCP ;; 2) proto=UDP ;; esac
   while :; do
-    ask spec "端口${D}(1025-65535 或 20000-20010，0=返回)${N}" ""
+    ask spec "端口${D}(1025-65535 或 2012-2022 范围，默认 2027，0=返回)${N}" "2027"
     [ "$spec" = 0 ] && return
     bounds=$(spec_bounds "$spec") || { bad "端口格式无效 (1025-65535)"; continue; }
     read -r s e <<<"$bounds"
@@ -657,7 +657,7 @@ menu_ports() {
       1)
         choose proto "协议" "TCP" "UDP" || continue
         case $proto in 1) proto=TCP ;; *) proto=UDP ;; esac
-        ask spec "端口/范围${D}(1025-65535，如 8964 或 20000-20010，q=返回)${N}" ""
+        ask spec "端口/范围${D}(1025-65535，如 2027 或 2012-2022，q=返回)${N}" ""
         is_q "$spec" && continue
         bounds=$(spec_bounds "$spec") || { err "端口格式无效"; continue; }
         read -r s e <<<"$bounds"
