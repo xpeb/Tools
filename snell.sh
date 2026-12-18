@@ -238,17 +238,16 @@ fix_perms() {
   set_cap
 }
 
-# OpenRC 用 setcap 绑定 <1024 端口与 egress-interface
-# 幂等，防 chown/替换后丢失
+# OpenRC 由 start-stop-daemon（init 脚本 --capabilities）注入 ambient caps。
+# Snell 为 glibc 动态二进制，经 gcompat 解释器加载；给文件本身 setcap
+# 反而会与 gcompat 冲突导致 capabilities 失效（低端口 / egress-interface
+# 报 permission denied）。因此这里只需清除可能残留的文件 capabilities。
 set_cap() {
   [ "$INIT" = openrc ] || return 0
   [ -f "$BIN" ] || return 0
   command -v setcap >/dev/null 2>&1 || return 0
-  local want=cap_net_bind_service,cap_net_raw,cap_net_admin got
-  got=$(getcap "$BIN" 2>/dev/null)
-  [[ $got == *cap_net_bind_service* && $got == *cap_net_admin* ]] && return 0
-  setcap "$want=+ep" "$BIN" 2>/dev/null \
-    || warn "setcap 失败，无法监听 <1024 端口"
+  [ -n "$(getcap "$BIN" 2>/dev/null)" ] || return 0
+  setcap -r "$BIN" 2>/dev/null || true
 }
 
 # ── 服务 ──
@@ -278,6 +277,10 @@ EOF
     chmod 644 /etc/systemd/system/$SVC.service
     systemctl daemon-reload
   else
+    local capargs=
+    if start-stop-daemon --help 2>&1 | grep -q -- '--capabilities'; then
+      capargs="--capabilities ^cap_net_bind_service,^cap_net_admin,^cap_net_raw"
+    fi
     cat >/etc/init.d/$SVC <<EOF
 #!/sbin/openrc-run
 name="$SVC"
@@ -287,7 +290,7 @@ command_args="-c $CFG"
 command_user="$USR:$USR"
 command_background=true
 pidfile="/run/$SVC.pid"
-start_stop_daemon_args="--stdout $LOG_FILE --stderr $LOG_FILE"
+start_stop_daemon_args="--stdout $LOG_FILE --stderr $LOG_FILE $capargs"
 rc_ulimit="-n 1048576"
 
 start_pre() {
@@ -344,9 +347,9 @@ reload() {
     svc stop; svc_disable; guard_refresh; inf "尚未新增入站"; return 0
   fi
   svc_enable
-  svc "${1:-restart}"
+  svc restart
   sleep 2
-  if is_up; then guard_refresh; ok "运行中"; else err "启动失败"; return 1; fi
+  if is_up; then guard_refresh; ok "运行中"; else err "启动失败，请查看日志"; return 1; fi
 }
 
 # ── 安装 / 内核 ──
@@ -1430,6 +1433,7 @@ main() {
   else
     cfg_init
     refresh_ver
+    svc_write
   fi
   menu_main
 }

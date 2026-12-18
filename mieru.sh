@@ -1412,6 +1412,7 @@ main() {
   else
     cfg_init
     refresh_ver
+    svc_write
   fi
   menu_main
 }
