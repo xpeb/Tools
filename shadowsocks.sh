@@ -285,7 +285,6 @@ start_pre() {
 EOF
     chmod 755 "/etc/init.d/$SVC"
   fi
-  svc enable
 }
 
 logs_live() {
@@ -297,6 +296,7 @@ logs_live() {
 }
 
 n_inb() { jq '.servers|length' "$CFG" 2>/dev/null; }
+has_inbound() { [ "$(n_inb 2>/dev/null || echo 0)" -gt 0 ]; }
 
 reload() {
   local n
@@ -305,6 +305,7 @@ reload() {
     if [ "${1:-}" = start ]; then err "暂无入站，无法启动"; return 1; fi
     svc stop; guard_refresh; inf "暂无入站"; return 0
   fi
+  svc enable
   svc restart
   sleep 1
   is_up || { sleep 1; is_up; } || { err "启动失败，请查看日志"; return 1; }
@@ -337,13 +338,7 @@ listen_label() { case $1 in v4) echo "仅 IPv4" ;; v6) echo "仅 IPv6" ;; *) ech
 cfg_init() {
   mkdir -p "$DIR"
   if [ ! -f "$CFG" ] || ! jq -e '(.servers | type) == "array"' "$CFG" >/dev/null 2>&1; then
-    local pw addr
-    addr=$(has_v6_global && echo "::" || echo "0.0.0.0")
-    pw=$(gen_pass "2022-blake3-aes-256-gcm")
-    jq -n --arg a "$addr" --arg pw "$pw" '{
-      servers:[{server:$a,server_port:8388,password:$pw,method:"2022-blake3-aes-256-gcm",mode:"tcp_and_udp",remarks:"ss-8388"}],
-      timeout:300,udp_timeout:300,no_delay:false,fast_open:false,ipv6_only:false
-    }' >"$CFG"
+    jq -n '{servers:[],timeout:300,udp_timeout:300,no_delay:false,fast_open:false,ipv6_only:false}' >"$CFG"
   fi
   [ -f "$META" ] || echo '{}' >"$META"
   fix_perms
@@ -830,7 +825,7 @@ menu_update() {
   dim "v${VER:-?} → v$tag"
   core_install "$tag" || return 1
   svc_write
-  reload
+  if has_inbound; then reload; else ok "已更新内核（尚未新增入站）"; fi
 }
 
 # ── 卸载 ──
@@ -1367,6 +1362,26 @@ menu_main() {
   while :; do
     BUF=
     screen
+    if ! has_inbound; then
+      item 1 "新增入站"
+      item 2 "服务管理"
+      item 3 "更新内核"
+      item 4 "送中检测"
+      item 5 "防护与中转"
+      item 6 "卸载脚本" "$R"
+      sel c 退出脚本
+      case $c in
+        1) menu_add; pause ;;
+        2) menu_svc ;;
+        3) menu_update; pause ;;
+        4) menu_check; pause ;;
+        5) menu_guard ;;
+        6) menu_uninstall ;;
+        0) exit 0 ;;
+        *) err "无效" ;;
+      esac
+      continue
+    fi
     item 1 "新增入站"
     item 2 "查看入站"
     item 3 "修改入站"
@@ -1412,7 +1427,7 @@ main() {
     cfg_init
     svc_write
     ok "安装完成"
-    reload || warn "服务启动失败，请检查日志"
+    inf "尚未新增入站，请从菜单选择「新增入站」"
   else
     cfg_init
     refresh_ver

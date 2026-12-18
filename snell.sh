@@ -277,7 +277,6 @@ WantedBy=multi-user.target
 EOF
     chmod 644 /etc/systemd/system/$SVC.service
     systemctl daemon-reload
-    systemctl enable $SVC >/dev/null 2>&1
   else
     cat >/etc/init.d/$SVC <<EOF
 #!/sbin/openrc-run
@@ -303,12 +302,16 @@ depend() {
 }
 EOF
     chmod 755 /etc/init.d/$SVC
-    rc-update add $SVC default >/dev/null 2>&1
   fi
 }
 
 svc() {   # svc start|stop|restart (静默)
   if [ "$INIT" = systemd ]; then systemctl "$1" $SVC; else rc-service $SVC "$1"; fi >/dev/null 2>&1
+}
+
+svc_enable() {
+  if [ "$INIT" = systemd ]; then systemctl enable $SVC >/dev/null 2>&1
+  else rc-update add $SVC default >/dev/null 2>&1; fi
 }
 
 is_up() {
@@ -331,7 +334,11 @@ logs_live() {
 
 # 重启并确认状态
 reload() {
-  [ -f "$CFG" ] || { err "缺少配置"; return 1; }
+  if ! has_cfg; then
+    if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
+    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+  fi
+  svc_enable
   svc "${1:-restart}"
   sleep 2
   if is_up; then guard_refresh; ok "运行中"; else err "启动失败"; return 1; fi
@@ -376,6 +383,8 @@ snell_install() {
 
 # ── 配置 (snell-server.conf) ──
 meta_get() { jq -r --arg k "$1" '.[$k] // empty' "$META" 2>/dev/null; }
+has_cfg() { [ -f "$CFG" ]; }
+need_cfg() { has_cfg || { err "尚未新增入站，请先选择「新增入站」"; return 1; }; }
 meta_set() {
   [ -f "$META" ] || echo '{}' >"$META"
   if jq --arg k "$1" --arg v "$2" '.[$k]=$v' "$META" >"$META.tmp"; then mv -f "$META.tmp" "$META"
@@ -455,13 +464,6 @@ cfg_save() {
 cfg_init() {
   mkdir -p "$DIR"
   [ -f "$META" ] || echo '{}' >"$META"
-  if [ ! -f "$CFG" ]; then
-    PSK=$(openssl rand -hex 16)
-    MODE=default; DNS=; DIP=default; EGRESS=; LMODE=dual; PORT=$DEFAULT_PORT
-    LISTEN=$(listen_value "$LMODE" "$PORT")
-    meta_set _listen "$LMODE"
-    cfg_save
-  fi
   fix_perms
 }
 
@@ -575,13 +577,54 @@ show_link() {
 }
 
 menu_show() {
+  need_cfg || return 1
   screen "查看配置"
+  show_link
+}
+
+# ── 新增入站 ──
+menu_add() {
+  local c psk defpsk
+  local lm=(dual v4 v6)
+  screen "新增入站"
+  if has_cfg; then
+    yn "已存在入站，重新创建将重置端口/PSK（旧链接失效），继续?" n || return
+  fi
+  choose c "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
+  LMODE=${lm[$((c - 1))]}
+  if [ "$LMODE" = v6 ] && ! has_v6_global; then err "未启用 IPv6"; return; fi
+  if [ "$LMODE" = dual ] && ! has_v6_global; then
+    inf "未检测到公网 IPv6，仅监听 IPv4"
+    LMODE=v4
+  fi
+  ask_port PORT "$DEFAULT_PORT" || return
+  defpsk=$(openssl rand -hex 16)
+  while :; do
+    ask psk "PSK${D}(12-255 字节，回车随机，0=返回)${N}" "$defpsk"
+    [ "$psk" = 0 ] && return
+    valid_psk "$psk" && break
+    bad "PSK 需 12-255 字节且不能包含空白"
+  done
+  PSK=$psk
+  if is_v6; then
+    choose c "加密模式" "default（混淆+AES，推荐）" "unshaped（仅 AES，快约 10%）" "unsafe-raw（明文，仅内网）" || return
+    case $c in 1) MODE=default ;; 2) MODE=unshaped ;; 3) MODE=unsafe-raw ;; esac
+  else
+    MODE=default
+  fi
+  DNS=; DIP=default; EGRESS=
+  LISTEN=$(listen_value "$LMODE" "$PORT")
+  cfg_save || return 1
+  meta_set _listen "$LMODE"
+  ok "入站已创建"
+  reload
   show_link
 }
 
 # ── 修改配置 ──
 menu_edit() {
   local c newport newpsk t edited=0
+  need_cfg || return 1
   local -a opts acts
   while :; do
     cfg_load
@@ -682,6 +725,7 @@ set_egress() {
 
 menu_net() {
   local c t lm=(dual v4 v6) dp=(default prefer-ipv4 prefer-ipv6 ipv4-only ipv6-only)
+  need_cfg || return 1
   while :; do
     cfg_load
     screen "网络设置"
@@ -747,10 +791,14 @@ menu_update() {
   dim "v${VER:-?} → v$v"
   snell_install "$v" || return
   svc_write
-  cfg_load
-  LISTEN=$(listen_value "$LMODE" "$PORT")
-  cfg_save
-  reload
+  if has_cfg; then
+    cfg_load
+    LISTEN=$(listen_value "$LMODE" "$PORT")
+    cfg_save
+    reload
+  else
+    ok "已更新内核（尚未新增入站）"
+  fi
 }
 
 # 彻底卸载并逐项检查
@@ -1292,6 +1340,26 @@ menu_main() {
   while :; do
     BUF=
     screen
+    if ! has_cfg; then
+      item 1 "新增入站"
+      item 2 "服务管理"
+      item 3 "更新内核"
+      item 4 "送中检测"
+      item 5 "防护与中转"
+      item 6 "卸载脚本" "$R"
+      sel c 退出脚本
+      case $c in
+        1) menu_add; pause ;;
+        2) menu_svc ;;
+        3) menu_update; pause ;;
+        4) menu_check; pause ;;
+        5) menu_guard ;;
+        6) menu_uninstall ;;
+        0) exit 0 ;;
+        *) err "无效" ;;
+      esac
+      continue
+    fi
     item 1 "查看配置"
     item 2 "修改配置"
     item 3 "网络设置"
@@ -1333,6 +1401,7 @@ main() {
     cfg_init
     svc_write
     ok "安装完成"
+    inf "尚未新增入站，请从菜单选择「新增入站」"
   else
     cfg_init
     refresh_ver

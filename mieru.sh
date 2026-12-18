@@ -285,7 +285,6 @@ start_pre() {
 EOF
     chmod 755 "/etc/init.d/$SVC"
   fi
-  svc enable
 }
 
 logs_live() {
@@ -320,6 +319,11 @@ refresh_ver() { VER=$("$BIN" version 2>/dev/null | awk 'NR==1{print $1}' | sed '
 # 启动/重启并确认代理已监听首个端口
 reload() {
   local p proto
+  if ! has_inbound; then
+    if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
+    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+  fi
+  svc enable
   svc restart
   sleep 1
   if ! is_up; then sleep 1; is_up || { err "服务启动失败，请查看日志"; return 1; }; fi
@@ -356,6 +360,8 @@ meta_get() { [ -f "$META" ] && jq -r --arg k "$1" 'if has($k) then (.[$k] | tost
 meta_update() { if jq "$@" "$META" >"$META.tmp" 2>/dev/null; then mv -f "$META.tmp" "$META"; chmod 600 "$META"; else rm -f "$META.tmp"; return 1; fi; }
 
 gen_pass() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+has_inbound() { [ -f "$CFG" ] && jq -e '((.users|length)>0) and ((.portBindings|length)>0)' "$CFG" >/dev/null 2>&1; }
+need_inbound() { has_inbound || { err "尚未新增入站，请先选择「新增入站」"; return 1; }; }
 
 valid_user_name() { local _n="${1:-}"; [ -n "$_n" ] || return 1; [ "$(printf '%s' "$_n" | wc -c | tr -d ' ')" -le 64 ]; }
 
@@ -385,17 +391,19 @@ spec_bounds() {
 # 配置内端口冲突: binding_conflict 协议 START END [忽略索引]
 binding_conflict() {
   local proto=$1 s=$2 e=$3 ignore=${4:-} idx pr ps pe
-  while IFS=$'\t' read -r idx pr ps pe; do
-    [ -n "$idx" ] || continue
-    [ "$idx" = "$ignore" ] && continue
-    [ "$pr" = "$proto" ] || continue
-    if [ "$s" -le "$pe" ] && [ "$ps" -le "$e" ]; then return 0; fi
-  done < <(jq -r '.portBindings|to_entries[]|[
+  local rows
+  rows=$(jq -r '.portBindings|to_entries[]|[
       (.key|tostring),
       (.value.protocol // "TCP"),
       (if .value.port then (.value.port|tostring) else (.value.portRange|split("-")[0]) end),
       (if .value.port then (.value.port|tostring) else (.value.portRange|split("-")[1]) end)
     ]|@tsv' "$CFG" 2>/dev/null)
+  while IFS=$'\t' read -r idx pr ps pe; do
+    [ -n "$idx" ] || continue
+    [ "$idx" = "$ignore" ] && continue
+    [ "$pr" = "$proto" ] || continue
+    if [ "$s" -le "$pe" ] && [ "$ps" -le "$e" ]; then return 0; fi
+  done <<<"$rows"
   return 1
 }
 
@@ -403,11 +411,9 @@ cfg_init() {
   mkdir -p "$DIR"
   [ -f "$META" ] || echo '{}' >"$META"
   if [ ! -f "$CFG" ] || ! jq -e 'type=="object" and (.portBindings|type)=="array" and (.users|type)=="array"' "$CFG" >/dev/null 2>&1; then
-    local pw
-    pw=$(gen_pass)
-    jq -n --arg pw "$pw" '{
-      portBindings:[{port:8964,protocol:"TCP"},{port:8965,protocol:"UDP"}],
-      users:[{name:"mieru",password:$pw}],
+    jq -n '{
+      portBindings:[],
+      users:[],
       loggingLevel:"INFO",
       mtu:1400,
       dns:{dualStack:"PREFER_IPv4"}
@@ -489,7 +495,7 @@ pick_user() {
 }
 
 show_link() {
-  local uname pw ch hosts=() h q uh mode mtu v proto s
+  local uname pw ch hosts=() h q uh mode mtu v proto s rows
   screen "分享链接"
   uname=$(pick_user) || return 1
   [ -n "$uname" ] || return 1
@@ -500,10 +506,11 @@ show_link() {
   kv 端口 "$(jq -r '[.portBindings[]|((if .port then (.port|tostring) else .portRange end) + "/" + (.protocol // "TCP"))]|join(", ")' "$CFG")"
   rule
   q="profile=default&mtu=$mtu&multiplexing=MULTIPLEXING_HIGH&handshake-mode=HANDSHAKE_STANDARD"
+  rows=$(jq -r '.portBindings[]|[(.protocol // "TCP"), (if .port then (.port|tostring) else .portRange end)]|@tsv' "$CFG" 2>/dev/null)
   while IFS=$'\t' read -r proto v; do
     [ -n "$proto" ] || continue
     q+="&port=$(urlenc "$v")&protocol=$(urlenc "$proto")"
-  done < <(jq -r '.portBindings[]|[(.protocol // "TCP"), (if .port then (.port|tostring) else .portRange end)]|@tsv' "$CFG")
+  done <<<"$rows"
 
   ch=$(meta_get share_host)
   if [ -n "$ch" ]; then
@@ -590,6 +597,45 @@ menu_users() {
       *) err "无效" ;;
     esac
   done
+}
+
+# ── 新增入站 ──
+menu_add() {
+  local c proto spec bounds s e new name pw n
+  screen "新增入站"
+  choose c "端口协议" "TCP" "UDP" || return
+  case $c in 1) proto=TCP ;; 2) proto=UDP ;; esac
+  while :; do
+    ask spec "端口${D}(1025-65535 或 20000-20010，0=返回)${N}" ""
+    [ "$spec" = 0 ] && return
+    bounds=$(spec_bounds "$spec") || { bad "端口格式无效 (1025-65535)"; continue; }
+    read -r s e <<<"$bounds"
+    if binding_conflict "$proto" "$s" "$e"; then bad "与现有端口冲突"; continue; fi
+    if [ "$s" = "$e" ] && port_used "$s" "$(printf '%s' "$proto" | tr 'A-Z' 'a-z')"; then
+      bad "系统端口 $s 已占用"; continue
+    fi
+    break
+  done
+  new=$(cat "$CFG")
+  n=$(jq '.users|length' "$CFG" 2>/dev/null || echo 0)
+  if [ "${n:-0}" -eq 0 ]; then
+    while :; do
+      ask name "用户名${D}(0=返回)${N}" "mieru"
+      [ "$name" = 0 ] && return
+      valid_user_name "$name" || { bad "用户名无效 (1-64 字节)"; continue; }
+      break
+    done
+    ask_user_pass pw || return
+    new=$(printf '%s' "$new" | jq --arg n "$name" --arg p "$pw" '.users += [{name:$n,password:$p}]')
+  fi
+  if [ "$s" = "$e" ]; then
+    new=$(printf '%s' "$new" | jq --arg p "$proto" --argjson n "$s" '.portBindings += [{port:$n,protocol:$p}]')
+  else
+    new=$(printf '%s' "$new" | jq --arg p "$proto" --arg r "$s-$e" '.portBindings += [{portRange:$r,protocol:$p}]')
+  fi
+  cfg_commit "$new" || return 1
+  ok "入站已添加: $proto $spec"
+  show_link
 }
 
 # ── 端口管理 ──
@@ -724,7 +770,7 @@ menu_svc() {
     item 4 "查看实时日志"
     sel c
     case $c in
-      1) reload ;;
+      1) reload start ;;
       2) svc stop; ok "已停止" ;;
       3) reload ;;
       4) logs_live ;;
@@ -743,7 +789,7 @@ menu_update() {
   dim "v${VER:-?} → v$ver"
   core_install "$ver" || return 1
   svc_write
-  reload
+  if has_inbound; then reload; else ok "已更新内核（尚未新增入站）"; fi
 }
 
 menu_uninstall() {
@@ -1281,26 +1327,48 @@ menu_main() {
   while :; do
     BUF=
     screen
-    item 1 "用户管理"
-    item 2 "端口管理"
-    item 3 "系统设置"
-    item 4 "分享链接"
-    item 5 "服务管理"
-    item 6 "更新内核"
-    item 7 "送中检测"
-    item 8 "防护与中转"
-    item 9 "卸载脚本" "$R"
+    if ! has_inbound; then
+      item 1 "新增入站"
+      item 2 "服务管理"
+      item 3 "更新内核"
+      item 4 "送中检测"
+      item 5 "防护与中转"
+      item 6 "卸载脚本" "$R"
+      sel c 退出脚本
+      case $c in
+        1) menu_add; pause ;;
+        2) menu_svc ;;
+        3) menu_update; pause ;;
+        4) menu_check; pause ;;
+        5) menu_guard ;;
+        6) menu_uninstall ;;
+        0) exit 0 ;;
+        *) err "无效" ;;
+      esac
+      continue
+    fi
+    item 1 "新增入站"
+    item 2 "用户管理"
+    item 3 "端口管理"
+    item 4 "系统设置"
+    item 5 "分享链接"
+    item 6 "服务管理"
+    item 7 "更新内核"
+    item 8 "送中检测"
+    item 9 "防护与中转"
+    item 10 "卸载脚本" "$R"
     sel c 退出脚本
     case $c in
-      1) menu_users ;;
-      2) menu_ports ;;
-      3) menu_settings ;;
-      4) show_link; pause ;;
-      5) menu_svc ;;
-      6) menu_update; pause ;;
-      7) menu_check; pause ;;
-      8) menu_guard ;;
-      9) menu_uninstall ;;
+      1) menu_add; pause ;;
+      2) menu_users ;;
+      3) menu_ports ;;
+      4) menu_settings ;;
+      5) show_link; pause ;;
+      6) menu_svc ;;
+      7) menu_update; pause ;;
+      8) menu_check; pause ;;
+      9) menu_guard ;;
+      10) menu_uninstall ;;
       0) exit 0 ;;
       *) err "无效" ;;
     esac
@@ -1324,7 +1392,7 @@ main() {
     cfg_init
     svc_write
     ok "安装完成"
-    reload || warn "服务启动失败，请检查日志"
+    inf "尚未新增入站，请从菜单选择「新增入站」"
   else
     cfg_init
     refresh_ver

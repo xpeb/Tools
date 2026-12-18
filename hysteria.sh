@@ -285,7 +285,6 @@ start_pre() {
 EOF
     chmod 755 "/etc/init.d/$SVC"
   fi
-  svc enable
 }
 
 logs_live() {
@@ -297,6 +296,11 @@ logs_live() {
 }
 
 reload() {
+  if ! has_inbound; then
+    if [ "${1:-}" = start ]; then err "尚未新增入站，无法启动"; return 1; fi
+    svc stop; guard_refresh; inf "尚未新增入站"; return 0
+  fi
+  svc enable
   svc restart
   sleep 1
   is_up || { sleep 1; is_up; } || { err "启动失败，请查看日志"; return 1; }
@@ -326,6 +330,8 @@ get_ip() {
 
 # ── 元数据与 YAML 渲染 ──
 meta_get() { [ -f "$META" ] && jq -r --arg k "$1" 'if has($k) then (.[$k] | tostring) else "" end' "$META" 2>/dev/null; }
+has_inbound() { [ -f "$META" ] && jq -e 'type=="object" and (.listen_port != null)' "$META" >/dev/null 2>&1; }
+need_inbound() { has_inbound || { err "尚未新增入站，请先选择「新增入站」"; return 1; }; }
 yqstr() { jq -Rn --arg v "$1" '$v'; }
 
 valid_host() { [[ "${1:-}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; }
@@ -453,31 +459,19 @@ apply_meta() {
   fix_perms
   if reload; then return 0; fi
   err "配置应用失败，已回滚"
-  [ -n "$oldm" ] && printf '%s\n' "$oldm" >"$META"
-  [ -n "$oldc" ] && printf '%s\n' "$oldc" >"$CFG"
+  if [ -n "$oldm" ]; then printf '%s\n' "$oldm" >"$META"; else rm -f "$META"; fi
+  if [ -n "$oldc" ]; then printf '%s\n' "$oldc" >"$CFG"; else rm -f "$CFG"; fi
   fix_perms
-  svc restart >/dev/null 2>&1
-  sleep 1
+  if has_inbound; then svc restart >/dev/null 2>&1; sleep 1; else svc stop >/dev/null 2>&1; fi
   return 1
 }
 
 cfg_init() {
   mkdir -p "$DIR" "$CERTS" "$ACME_DIR"
-  if [ ! -f "$META" ] || ! jq -e 'type=="object"' "$META" >/dev/null 2>&1; then
-    local mode pw
-    mode=$(has_v6_global && echo dual || echo v4)
-    [ -f "$CERTS/bing.com.crt" ] || cert_self_file bing.com || { err "自签证书生成失败"; exit 1; }
-    pw=$(gen_pass)
-    jq -n --arg mode "$mode" --arg pw "$pw" --arg cert "$CERTS/bing.com.crt" --arg key "$CERTS/bing.com.key" '{
-      listen_mode:$mode, listen_port:"443", password:$pw,
-      bandwidth_up:"", bandwidth_down:"",
-      obfs_type:"none", obfs_password:"",
-      masquerade_type:"none", masquerade_value:"https://news.ycombinator.com/", masquerade_rewrite_host:true,
-      tls_mode:"self", cert_file:$cert, key_file:$key, cert_host:"bing.com",
-      acme_domains:[], acme_email:"", share_host:"", tag:"hysteria2", disable_udp:false
-    }' >"$META"
+  [ -f "$META" ] || echo '{}' >"$META"
+  if has_inbound; then
+    render_config "$META" "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG" || { err "配置生成失败"; exit 1; }
   fi
-  render_config "$META" "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG" || { err "配置生成失败"; exit 1; }
   fix_perms
 }
 
@@ -656,6 +650,60 @@ menu_basic() {
       *) err "无效" ;;
     esac
   done
+}
+
+menu_add() {
+  local c t mode port pw d def_pw new
+  local lm=(dual v4 v6)
+  screen "新增入站"
+  if has_inbound; then
+    yn "已存在入站，重新创建将覆盖当前配置（旧链接失效）?" n || return
+  fi
+  choose t "监听模式" "双栈监听" "仅 IPv4" "仅 IPv6" || return
+  mode=${lm[$((t - 1))]}
+  if [ "$mode" = v6 ] && ! has_v6_global; then err "未启用全局 IPv6"; return; fi
+  if [ "$mode" = dual ] && ! has_v6_global; then inf "未检测到公网 IPv6，仅监听 IPv4"; mode=v4; fi
+  while :; do
+    ask port "监听端口${D}(UDP，1-65535，0=返回)${N}" "443"
+    [ "$port" = 0 ] && return
+    if ! [[ $port =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; then
+      bad "端口 1-65535"; continue
+    fi
+    port=$((10#$port))
+    if port_in_use "$port" udp; then bad "UDP $port 已占用"; continue; fi
+    break
+  done
+  def_pw=$(gen_pass)
+  while :; do
+    ask pw "认证密码${D}(回车随机，0=返回)${N}" "$def_pw"
+    [ "$pw" = 0 ] && return
+    [ -n "$pw" ] || continue
+    break
+  done
+  while :; do
+    ask d "自签证书域名 / SNI${D}(0=返回)${N}" "bing.com"
+    [ "$d" = 0 ] && return
+    valid_domain "$d" || { bad "需有效域名"; continue; }
+    break
+  done
+  mkdir -p "$CERTS" "$ACME_DIR"
+  if [ ! -f "$CERTS/$d.crt" ] || [ ! -f "$CERTS/$d.key" ]; then
+    dim "生成自签证书…"
+    cert_self_file "$d" || { err "证书生成失败"; return 1; }
+  fi
+  new=$(jq -n --arg mode "$mode" --arg port "$port" --arg pw "$pw" \
+    --arg d "$d" --arg cert "$CERTS/$d.crt" --arg key "$CERTS/$d.key" '{
+      listen_mode:$mode, listen_port:$port, password:$pw,
+      bandwidth_up:"", bandwidth_down:"",
+      obfs_type:"none", obfs_password:"",
+      masquerade_type:"none", masquerade_value:"https://news.ycombinator.com/", masquerade_rewrite_host:true,
+      tls_mode:"self", cert_file:$cert, key_file:$key, cert_host:$d,
+      acme_domains:[], acme_email:"", share_host:"", tag:"hysteria2", disable_udp:false
+    }')
+  if apply_meta "$new"; then
+    ok "入站已创建"
+    show_link
+  fi
 }
 
 # ── TLS 证书 ──
@@ -880,7 +928,7 @@ menu_svc() {
     item 4 "查看实时日志"
     sel c
     case $c in
-      1) reload ;;
+      1) reload start ;;
       2) svc stop; ok "已停止" ;;
       3) reload ;;
       4) logs_live ;;
@@ -899,7 +947,7 @@ menu_update() {
   dim "v${VER:-?} → v$ver"
   core_install "$ver" || return 1
   svc_write
-  reload
+  if has_inbound; then reload; else ok "已更新内核（尚未新增入站）"; fi
 }
 
 # ── 卸载 ──
@@ -1432,6 +1480,26 @@ menu_main() {
   while :; do
     BUF=
     screen
+    if ! has_inbound; then
+      item 1 "新增入站"
+      item 2 "服务管理"
+      item 3 "更新内核"
+      item 4 "送中检测"
+      item 5 "防护与中转"
+      item 6 "卸载脚本" "$R"
+      sel c 退出脚本
+      case $c in
+        1) menu_add; pause ;;
+        2) menu_svc ;;
+        3) menu_update; pause ;;
+        4) menu_check; pause ;;
+        5) menu_guard ;;
+        6) menu_uninstall ;;
+        0) exit 0 ;;
+        *) err "无效" ;;
+      esac
+      continue
+    fi
     item 1 "基本设置"
     item 2 "TLS 证书"
     item 3 "伪装设置"
@@ -1479,7 +1547,7 @@ main() {
     cfg_init
     svc_write
     ok "安装完成"
-    reload || warn "服务启动失败，请检查日志"
+    inf "尚未新增入站，请从菜单选择「新增入站」"
   else
     cfg_init
     refresh_ver
