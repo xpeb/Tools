@@ -669,7 +669,7 @@ set_egress() {
 }
 
 menu_edit() {
-  local tag proto port net sec cur d path new newtag newport id pw auth f edited=0 portk method n
+  local tag proto port net sec dec cur d path new newtag newport id pw auth f edited=0 portk method n t tlabel
   local -a opts acts
   screen "修改入站"
   pick_tag || return
@@ -679,6 +679,7 @@ menu_edit() {
     port=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|.port' "$CFG")
     net=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.method // "")' "$CFG")
     sec=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.streamSettings.security // "")' "$CFG")
+    dec=$(jq -r --arg t "$tag" '.inbounds[]|select(.tag==$t)|(.settings.decryption // "none")' "$CFG")
     [ -n "$proto" ] && [ -n "$port" ] || { err "入站不存在"; return 1; }
 
     opts=("修改端口"); acts=(port)
@@ -687,6 +688,7 @@ menu_edit() {
         [ "$net" = xhttp ] && { opts+=("修改 XHTTP 路径"); acts+=(path); }
         [ "$sec" = reality ] && { opts+=("修改伪装域名"); acts+=(sni); }
         [ "$sec" = tls ] && { opts+=("更换证书"); acts+=(cert); }
+        [ "$dec" != none ] && { opts+=("重置加密密钥"); acts+=(enc); }
         opts+=("重置 UUID"); acts+=(uuid)
         ;;
       shadowsocks) opts+=("重置密码"); acts+=(pw) ;;
@@ -700,7 +702,12 @@ menu_edit() {
     row 标签 "$tag"
     row 端口 "$port"
     case $proto in
-      vless) row 类型 "VLESS / $net${sec:+ / $sec}" ;;
+      vless)
+        tlabel=$sec
+        if [ "$dec" != none ]; then
+          if [ -z "$tlabel" ] || [ "$tlabel" = none ]; then tlabel=enc; else tlabel="$tlabel+enc"; fi
+        fi
+        row 类型 "VLESS / $net / ${tlabel:-none}" ;;
       shadowsocks) row 类型 "Shadowsocks" ;;
       hysteria) row 类型 "Hysteria2 / TLS" ;;
     esac
@@ -753,8 +760,17 @@ menu_edit() {
         new=$(jq --arg t "$tag" --arg c "$CERTS/$CERT_DOMAIN.crt" --arg k "$CERTS/$CERT_DOMAIN.key" '
           .inbounds |= map(if .tag==$t then .streamSettings.tlsSettings.certificates=[{certificateFile:$c,keyFile:$k}] else . end)' "$CFG")
         cfg_commit "$new" || continue
-        meta_set "$tag" "$(host_meta)"
+        meta_edit --arg t "$tag" --arg h "$CERT_DOMAIN" '.[$t] = ((.[$t] // {}) + {host:$h})'
         ok "证书已更换"
+        reload
+        ;;
+      enc)
+        choose t "认证方式" "X25519" "ML-KEM-768" || continue
+        gen_enc "$t" || { err "vlessenc 失败"; continue; }
+        new=$(jq --arg t "$tag" --arg d "$DEC" '.inbounds |= map(if .tag==$t then .settings.decryption=$d else . end)' "$CFG")
+        cfg_commit "$new" || continue
+        meta_edit --arg t "$tag" --arg e "$ENC" '.[$t] = ((.[$t] // {}) + {enc:$e})'
+        ok "加密密钥已重置"
         reload
         ;;
       uuid)
@@ -814,11 +830,11 @@ commit_inbound() {
 }
 
 add_vless() {
-  local t net sec port id flow="" dec=none d path="" ib m tag sid=""
+  local t net sec port id flow="" dec=none d path="" ib m tag sid="" tlsmin=1.2
   choose t "传输方式" "RAW" "XHTTP" || return
   case $t in 1) net=raw ;; 2) net=xhttp ;; esac
-  choose t "安全类型" "REALITY" "TLS" "Encryption" || return
-  case $t in 1) sec=reality ;; 2) sec=tls ;; 3) sec=enc ;; esac
+  choose t "安全类型" "REALITY" "TLS" "Encryption" "TLS + Encryption" || return
+  case $t in 1) sec=reality ;; 2) sec=tls ;; 3) sec=enc ;; 4) sec=tlsenc ;; esac
 
   case $sec in
     reality)
@@ -841,6 +857,13 @@ add_vless() {
       dec=$DEC
       ask_port port tcp 443 || return
       ;;
+    tlsenc)
+      pick_cert || return
+      choose t "认证方式" "X25519" "ML-KEM-768" || return
+      gen_enc "$t" || { err "vlessenc 失败"; return; }
+      dec=$DEC
+      ask_port port tcp 443 || return
+      ;;
   esac
 
   if [ "$net" = xhttp ]; then
@@ -849,7 +872,7 @@ add_vless() {
     [[ $path == /* ]] || path=/$path
     [[ $path =~ ^/[A-Za-z0-9._~/-]*$ ]] || { err "路径含非法字符"; return; }
   fi
-  if [ "$sec" = enc ] || [ "$net" = raw ]; then flow=xtls-rprx-vision; fi
+  if [ "$sec" = enc ] || [ "$sec" = tlsenc ] || [ "$net" = raw ]; then flow=xtls-rprx-vision; fi
 
   id=$(cat /proc/sys/kernel/random/uuid)
   tag="vless-$net-$sec-$port"
@@ -867,10 +890,15 @@ add_vless() {
         .streamSettings.security="reality"
         | .streamSettings.realitySettings={target:$t,serverNames:[$s],privateKey:$k,shortIds:[$i]}' <<<"$ib")
       m=$(jq -nc --arg p "$RPUB" '{pbk:$p}') ;;
-    tls)
-      ib=$(jq -c --argjson t "$(tls_json '["h2","http/1.1"]' "$([ "$net" = raw ] && echo 1.3 || echo 1.2)")" \
+    tls|tlsenc)
+      { [ "$net" = raw ] || [ "$sec" = tlsenc ]; } && tlsmin=1.3
+      ib=$(jq -c --argjson t "$(tls_json '["h2","http/1.1"]' "$tlsmin")" \
         '.streamSettings.security="tls" | .streamSettings.tlsSettings=$t' <<<"$ib")
-      m=$(host_meta) ;;
+      if [ "$sec" = tlsenc ]; then
+        m=$(jq -nc --arg h "$CERT_DOMAIN" --arg e "$ENC" '{host:$h,enc:$e}')
+      else
+        m=$(host_meta)
+      fi ;;
     enc)
       m=$(jq -nc --arg e "$ENC" '{enc:$e}') ;;
   esac
@@ -937,7 +965,7 @@ link_of() {
   name=$(urlenc "$tag$sfx")
   case $proto in
     vless)
-      q="encryption=$(urlenc "$enc")&security=$([ "$sec" = enc ] && echo none || echo "$sec")"
+      q="encryption=$(urlenc "$enc")&security=$sec"
       [ -n "$flow" ] && q+="&flow=$(urlenc "$flow")"
       if [ "$net" = xhttp ]; then q+="&type=xhttp&mode=auto&path=$(urlenc "$path")"; [ -n "$sni" ] && q+="&host=$(urlenc "$sni")"; else q+="&type=tcp"; fi
       case $sec in
@@ -966,7 +994,11 @@ show_link() {
     [ lmode,
       (if .protocol=="vless" then
          "VLESS · \((.streamSettings.method // "")|ascii_upcase) · " +
-         (if (.streamSettings.security//"none")=="none" then "ENCRYPTION" else (.streamSettings.security|ascii_upcase) end)
+         (if (.streamSettings.security // "none") == "none" then
+            (if (.settings.decryption // "none") != "none" then "ENCRYPTION" else "NONE" end)
+          else
+            ((.streamSettings.security|ascii_upcase) + (if (.settings.decryption // "none") != "none" then "+ENCRYPTION" else "" end))
+          end)
        elif .protocol=="shadowsocks" then "Shadowsocks · " + .settings.method
        else "Hysteria2" end),
       "\(.port)/" + (if .protocol=="hysteria" then "udp" elif .protocol=="shadowsocks" then "tcp+udp" else "tcp" end),
